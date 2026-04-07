@@ -1,0 +1,185 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>茶叶客服助手</title>
+    <link rel="icon" href="img/logo.ico">
+    <link rel="stylesheet" href="styles.css">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+    <div class="shell">
+        <aside class="sidebar">
+            <div class="brand">
+                <img src="img/logo.png" alt="茶叶知识问答系统" class="brand-logo">
+                <div class="brand-text">
+                    <h1>茶叶客服助手</h1>
+                </div>
+            </div>
+
+            <div class="sidebar-actions">
+                <button id="new-session-btn" class="primary-btn" type="button">新建会话</button>
+            </div>
+
+            <div id="user-card" class="user-card">
+                <div class="user-card-title">当前身份</div>
+                <div id="user-status" class="user-status">游客模式</div>
+                <div id="user-substatus" class="user-substatus">未登录时会话保存在当前浏览器，登录后会自动归档到账号。</div>
+            </div>
+
+            <div class="sidebar-section">
+                <div class="section-title">
+                    <span>会话列表</span>
+                    <span id="session-count" class="section-badge">0</span>
+                </div>
+                <div id="session-list" class="session-list"></div>
+            </div>
+
+            <div class="sidebar-footer">
+                <div id="user-card-slot"></div>
+                <div class="account-entry-wrap">
+                    <button id="auth-btn" class="account-entry" type="button">登录 / 注册</button>
+                    <div id="account-menu" class="account-menu hidden">
+                        <button id="logout-btn" class="account-menu-item" type="button">退出登录</button>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <main class="workspace">
+            <header class="topbar">
+                <div>
+                    <h2 id="session-title">未选择会话</h2>
+                    <p id="session-meta" class="session-meta">点击左侧新建会话开始提问</p>
+                </div>
+                <button id="rename-session-btn" class="ghost-btn" type="button">重命名会话</button>
+            </header>
+
+            <section class="chat-panel">
+                <div id="welcome-message" class="welcome-card">
+                    <div class="welcome-copy">
+                        <h3>你好，我是你的茶叶智能客服助手</h3>
+                        <!-- <p>你可以直接以游客身份开始使用，也可以登录后在不同设备上保留自己的会话列表与聊天记录。</p> -->
+                    </div>
+                    <div class="example-grid">
+                        <button class="example-tag" type="button" onclick="setInput('什么是绿茶？')">什么是绿茶？</button>
+                        <button class="example-tag" type="button" onclick="setInput('普洱茶应该怎么泡？')">普洱茶应该怎么泡？</button>
+                        <button class="example-tag" type="button" onclick="setInput('红茶和乌龙茶有什么区别？')">红茶和乌龙茶有什么区别？</button>
+                        <button class="example-tag" type="button" onclick="setInput('茶叶应该怎么保存？')">茶叶应该怎么保存？</button>
+                    </div>
+                </div>
+
+                <div id="chat-history" class="chat-history"></div>
+
+                <div id="loading-indicator" class="loading-indicator hidden">
+                    <div class="spinner"></div>
+                    <span>AI 正在思考...</span>
+                </div>
+            </section>
+
+            <footer class="composer">
+                <div class="composer-row">
+                    <textarea
+                        id="user-input"
+                        class="user-input"
+                        placeholder="请输入你的问题..."
+                        rows="1"
+                        maxlength="2000"
+                    ></textarea>
+                    <button id="send-btn" class="send-btn" type="button" onclick="sendMessage()">发送</button>
+                </div>
+                <div class="composer-footer">
+                    <span>Enter 发送，Shift + Enter 换行</span>
+                    <span id="char-count">0/2000</span>
+                </div>
+            </footer>
+        </main>
+    </div>
+
+    <div id="auth-modal" class="modal hidden">
+        <div class="modal-backdrop" data-close-modal="true"></div>
+        <div class="modal-card">
+            <div class="modal-header">
+                <div>
+                    <h3 id="auth-modal-title">登录账号</h3>
+                    <p id="auth-modal-desc">登录后可跨设备保留自己的会话列表。</p>
+                </div>
+                <button id="close-auth-modal-btn" class="modal-close" type="button">关闭</button>
+            </div>
+
+            <div class="auth-switch">
+                <button id="switch-login-btn" class="switch-btn active" type="button">登录</button>
+                <button id="switch-register-btn" class="switch-btn" type="button">注册</button>
+            </div>
+
+            <form id="auth-form" class="auth-form">
+                <div id="register-extra-fields" class="auth-extra hidden">
+                    <label class="form-field">
+                        <span>昵称</span>
+                        <input id="register-nickname" type="text" maxlength="100" placeholder="可选，用于页面展示">
+                    </label>
+                </div>
+
+                <label class="form-field">
+                    <span id="account-label">用户名或手机号</span>
+                    <input id="auth-account" type="text" maxlength="100" required placeholder="请输入用户名或手机号">
+                </label>
+
+                <label class="form-field">
+                    <span>密码</span>
+                    <input id="auth-password" type="password" maxlength="100" required placeholder="请输入密码">
+                </label>
+
+                <button id="submit-auth-btn" class="primary-btn" type="submit">登录</button>
+            </form>
+        </div>
+    </div>
+
+    <div id="error-toast" class="error-toast hidden">
+        <span id="error-message"></span>
+        <button type="button" onclick="hideError()">关闭</button>
+    </div>
+
+    <div id="session-action-menu" class="session-action-menu hidden">
+        <button id="session-action-delete-btn" class="session-action-delete-btn" type="button">删除会话</button>
+    </div>
+
+    <div id="delete-confirm-modal" class="confirm-overlay hidden">
+        <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-confirm-title">
+            <div class="confirm-head">
+                <div class="confirm-title-wrap">
+                    <span class="confirm-icon">⚠</span>
+                    <h3 id="delete-confirm-title">确定删除对话？</h3>
+                </div>
+                <button id="delete-confirm-close-btn" class="confirm-close-btn" type="button" aria-label="关闭">✕</button>
+            </div>
+            <p id="delete-confirm-desc" class="confirm-desc">删除后，聊天记录将不可恢复。</p>
+            <div class="confirm-actions">
+                <button id="delete-confirm-cancel-btn" class="confirm-cancel-btn" type="button">取消</button>
+                <button id="delete-confirm-submit-btn" class="confirm-submit-btn" type="button">删除</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="rename-modal" class="confirm-overlay hidden">
+        <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+            <div class="confirm-head">
+                <div class="confirm-title-wrap">
+                    <span class="confirm-icon">✎</span>
+                    <h3 id="rename-title">重命名会话</h3>
+                </div>
+                <button id="rename-close-btn" class="confirm-close-btn" type="button" aria-label="关闭">✕</button>
+            </div>
+            <p class="confirm-desc">请输入新的会话标题。</p>
+            <input id="rename-input" class="rename-input" type="text" maxlength="200" placeholder="请输入会话标题">
+            <div class="confirm-actions">
+                <button id="rename-cancel-btn" class="confirm-cancel-btn" type="button">取消</button>
+                <button id="rename-submit-btn" class="rename-submit-btn" type="button">确定</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

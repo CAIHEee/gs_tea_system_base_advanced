@@ -1,0 +1,76 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Build files
+build/
+dist/
+*.egg-info/
+
+# Dependencies
+node_modules/
+pip-wheel-metadata/
+
+# Logs
+logs/
+*.log
+
+# Database
+*.db
+*.sqlite3
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Testing
+.coverage
+.coverage.*
+.tox/
+
+# Cache
+.cache/
+.pytest_cache/
+
+# Temporary files
+*.tmp
+*.temp
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Conda
+conda-env/
+envs/
+
+# uv
+.uv/
+
+# Rasa
+rasa.db
+models/
+
+# Frontend
+Tea_Assistant_Backend_Management_Frontend/v3-admin-vite-main/node_modules/
+Tea_Assistant_Backend_Management_Frontend/v3-admin-vite-main/dist/
+Tea_Assistant_Backend_Management_Frontend/v3-admin-vite-main/.local/
