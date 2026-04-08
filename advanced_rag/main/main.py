@@ -1,4 +1,4 @@
-"""
+﻿"""
 茶叶知识问答系统 - FastAPI 推理服务
 基于 Advanced RAG 技术的 AI 问答系统
 支持流式响应和多轮对话
@@ -11,6 +11,9 @@ import sys
 import asyncio
 import time
 import uuid
+import threading
+import functools
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import List, Optional
 
@@ -20,8 +23,14 @@ project_root = parent_dir
 sys.path.insert(0, project_root)
 
 from main.env_loader import load_local_env
+from main.runtime_env import (
+    get_cors_allow_credentials,
+    get_cors_allow_origins,
+    validate_runtime_environment,
+)
 
 load_local_env()
+validate_runtime_environment(require_llm_key=False)
 
 src_dir = os.path.join(project_root, 'src')
 if src_dir not in sys.path:
@@ -59,6 +68,29 @@ class MockDialogueService:
             "sources": ["模拟来源1", "模拟来源2"],
             "strategy": "mock"
         }
+
+    def prepare_response(self, query, session_id=None, history_override=None):
+        del session_id, history_override
+        return {
+            "mode": "static",
+            "answer": f"这是对您问题的模拟回答: {query}\n\n(注意：实际RAG服务未启动，这是模拟响应)",
+            "success": True,
+            "strategy": "mock",
+            "sources": ["模拟来源1", "模拟来源2"],
+            "references": [],
+            "documents_count": 0,
+            "original_query": query,
+            "rewritten_query": query,
+            "history": [],
+        }
+
+    def stream_answer(self, prepared):
+        answer = prepared.get("answer", "")
+        if answer:
+            yield answer
+
+    def finalize_response(self, session_id, user_query, answer):
+        del session_id, user_query, answer
 
     def invoke(self, query, history=None):
         del history
@@ -106,6 +138,13 @@ APP_VERSION = "2.0.0"
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", 8000))
 WORKERS = int(os.getenv("WORKERS", 1))
+BLOCKING_IO_MAX_WORKERS = int(os.getenv("BLOCKING_IO_MAX_WORKERS", "16"))
+LIMIT_CONCURRENCY = int(os.getenv("LIMIT_CONCURRENCY", "100"))
+TIMEOUT_KEEP_ALIVE = int(os.getenv("TIMEOUT_KEEP_ALIVE", "5"))
+blocking_io_executor = ThreadPoolExecutor(
+    max_workers=max(4, BLOCKING_IO_MAX_WORKERS),
+    thread_name_prefix="rag-blocking-io",
+)
 
 # 初始化结构化日志
 logger: StructuredLogger = get_logger(
@@ -234,8 +273,8 @@ app.add_middleware(RequestLoggingMiddleware)
 # 配置CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 生产环境应限制为特定域名
-    allow_credentials=True,
+    allow_origins=get_cors_allow_origins(),
+    allow_credentials=get_cors_allow_credentials(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -243,6 +282,13 @@ app.include_router(admin_knowledge_router)
 
 # 初始化RAG服务
 dialogue_service = None
+
+
+async def run_blocking_io(func, *args, **kwargs):
+    """Run blocking I/O on a dedicated thread pool."""
+    loop = asyncio.get_running_loop()
+    bound_call = functools.partial(func, *args, **kwargs)
+    return await loop.run_in_executor(blocking_io_executor, bound_call)
 
 @app.on_event("startup")
 async def startup_event():
@@ -286,7 +332,9 @@ async def shutdown_event():
     """应用关闭时执行"""
     logger.info("服务正在关闭...")
     conversation_cache.stop()
+    AdminBackendClient.stop_retry_worker()
     monitoring_service.system_monitor.stop()
+    blocking_io_executor.shutdown(wait=False, cancel_futures=True)
     logger.info("服务已安全关闭")
 
 
@@ -430,7 +478,108 @@ def resolve_session_id(request: AIChatRequest) -> str:
 def load_session_history(session_id: str) -> List[dict]:
     """Load recent persisted history from admin backend."""
     history = AdminBackendClient.get_session_history(session_id=session_id, limit=6)
-    return history if history else []
+    if history:
+        return history
+
+    cached_history = conversation_cache.get_history(session_id)
+    return cached_history[-6:] if cached_history else []
+
+
+async def load_session_history_async(session_id: str) -> List[dict]:
+    """Load recent persisted history without blocking the event loop."""
+    return await run_blocking_io(load_session_history, session_id)
+
+
+async def process_dialogue_async(message: str, session_id: str, history: List[dict]) -> dict:
+    """Run the blocking dialogue pipeline on the blocking I/O pool."""
+    return await run_blocking_io(
+        dialogue_service.process,
+        message,
+        session_id,
+        history_override=history,
+    )
+
+
+async def prepare_dialogue_async(message: str, session_id: str, history: List[dict]) -> dict:
+    """Prepare one response plan before sync/stream generation."""
+    return await run_blocking_io(
+        dialogue_service.prepare_response,
+        message,
+        session_id,
+        history_override=history,
+    )
+
+
+async def finalize_dialogue_async(session_id: str, user_query: str, answer: str) -> None:
+    await run_blocking_io(dialogue_service.finalize_response, session_id, user_query, answer)
+
+
+async def iterate_dialogue_stream(prepared: dict):
+    """Bridge blocking token streaming from the dialogue service into asyncio."""
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    sentinel = object()
+
+    def worker():
+        try:
+            for chunk in dialogue_service.stream_answer(prepared):
+                asyncio.run_coroutine_threadsafe(queue.put(chunk), loop).result()
+        except Exception as exc:
+            asyncio.run_coroutine_threadsafe(queue.put(exc), loop).result()
+        finally:
+            asyncio.run_coroutine_threadsafe(queue.put(sentinel), loop).result()
+
+    threading.Thread(target=worker, daemon=True, name="rag-token-stream").start()
+
+    while True:
+        item = await queue.get()
+        if item is sentinel:
+            break
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
+async def persist_chat_artifacts_async(
+    *,
+    user_query: str,
+    ai_response: str,
+    sources: List[str],
+    strategy: str,
+    session_id: str,
+    request_id: str,
+    sender: str,
+    response_time_ms: int,
+    user_id: Optional[int],
+    session_title: Optional[str],
+    stream: bool,
+) -> None:
+    """Persist chat logs without blocking the event loop."""
+    await asyncio.gather(
+        run_blocking_io(
+            chat_logger.save_log,
+            user_query=user_query,
+            ai_response=ai_response,
+            sources=sources,
+            strategy=strategy,
+            sender=session_id,
+        ),
+        run_blocking_io(
+            AdminBackendClient.sync_chat_log,
+            session_id=session_id,
+            request_id=request_id,
+            sender=sender,
+            user_query=user_query,
+            ai_response=ai_response,
+            strategy=strategy,
+            sources=sources,
+            response_time_ms=response_time_ms,
+            user_id=user_id,
+            session_title=session_title,
+            metadata={"stream": stream},
+        ),
+    )
+    conversation_cache.update_history(session_id, user_query, ai_response)
 
 
 @app.get("/metrics", tags=["监控"])
@@ -478,12 +627,12 @@ async def ai_chat_sync(request: AIChatRequest):
     
     session_id = resolve_session_id(request)
     sender = sanitize_sender(request.sender)
-    history = load_session_history(session_id)
+    history = await load_session_history_async(session_id)
     request_id = str(uuid.uuid4())
     
     try:
         start_time = time.time()
-        result = dialogue_service.process(request.message, session_id, history_override=history)
+        result = await process_dialogue_async(request.message, session_id, history)
         response_time_ms = int((time.time() - start_time) * 1000)
         
         answer = result.get("answer", "")
@@ -494,26 +643,18 @@ async def ai_chat_sync(request: AIChatRequest):
         # 打印策略信息（用于调试）
         print(f"[策略] {format_strategy_name(strategy)}: {request.message[:50]}...")
         
-        # 保存日志
-        chat_logger.save_log(
+        await persist_chat_artifacts_async(
             user_query=request.message,
             ai_response=answer,
             sources=sources,
             strategy=strategy,
-            sender=session_id
-        )
-        AdminBackendClient.sync_chat_log(
             session_id=session_id,
             request_id=request_id,
             sender=sender,
-            user_query=request.message,
-            ai_response=answer,
-            strategy=strategy,
-            sources=sources,
             response_time_ms=response_time_ms,
             user_id=request.user_id,
             session_title=request.session_title,
-            metadata={"stream": False},
+            stream=False,
         )
         
         return AIChatResponse(
@@ -548,58 +689,46 @@ async def ai_chat_stream(request: AIChatRequest):
     
     session_id = resolve_session_id(request)
     sender = sanitize_sender(request.sender)
-    history = load_session_history(session_id)
+    history = await load_session_history_async(session_id)
     request_id = str(uuid.uuid4())
     
     async def generate_stream():
         try:
             start_time = time.time()
-            result = dialogue_service.process(request.message, session_id, history_override=history)
-            response_time_ms = int((time.time() - start_time) * 1000)
-            
-            answer = result.get("answer", "")
-            sources = [clean_source_name(s) for s in result.get("sources", [])]
-            references = result.get("references", [])
-            strategy = result.get("strategy", "unknown")
-            
-            # 打印策略信息
+            prepared = await prepare_dialogue_async(request.message, session_id, history)
+
+            strategy = prepared.get("strategy", "unknown")
+            sources = [clean_source_name(s) for s in prepared.get("sources", [])]
+            references = prepared.get("references", [])
             print(f"[策略] {format_strategy_name(strategy)} (流式): {request.message[:50]}...")
-            
-            # 流式输出回答
-            chunk_size = 20  # 每20个字符一个块
-            for i in range(0, len(answer), chunk_size):
-                chunk = answer[i:i + chunk_size]
+
+            answer_chunks: List[str] = []
+            async for chunk in iterate_dialogue_stream(prepared):
+                answer_chunks.append(chunk)
                 yield chunk
-                await asyncio.sleep(0.03)  # 模拟打字效果
-            
-            # 输出来源信息
+
+            answer = "".join(answer_chunks)
+            response_time_ms = int((time.time() - start_time) * 1000)
+
             if sources:
-                await asyncio.sleep(0.1)
-                yield f"\n\n[????: {', '.join(sources)}]"
+                yield f"\n\n[参考来源: {', '.join(sources)}]"
             if references:
-                await asyncio.sleep(0.05)
-                yield f"\n\n[????JSON]{json.dumps(references, ensure_ascii=False)}[/????JSON]"
+                yield f"\n\n[参考资料JSON]{json.dumps(references, ensure_ascii=False)}[/参考资料JSON]"
+
+            await finalize_dialogue_async(session_id, request.message, answer)
             
-            # 保存日志
-            chat_logger.save_log(
+            await persist_chat_artifacts_async(
                 user_query=request.message,
                 ai_response=answer,
                 sources=sources,
                 strategy=strategy,
-                sender=session_id
-            )
-            AdminBackendClient.sync_chat_log(
                 session_id=session_id,
                 request_id=request_id,
                 sender=sender,
-                user_query=request.message,
-                ai_response=answer,
-                strategy=strategy,
-                sources=sources,
                 response_time_ms=response_time_ms,
                 user_id=request.user_id,
                 session_title=request.session_title,
-                metadata={"stream": True},
+                stream=True,
             )
             
         except Exception as e:
@@ -781,7 +910,9 @@ def main():
         workers=WORKERS,
         reload=False,
         log_level="info",
-        access_log=True
+        access_log=True,
+        limit_concurrency=LIMIT_CONCURRENCY,
+        timeout_keep_alive=TIMEOUT_KEEP_ALIVE,
     )
 
 

@@ -1,7 +1,9 @@
 ﻿import os
 import torch
+import hashlib
 
 from main.env_loader import load_local_env
+from main.runtime_env import validate_runtime_environment
 
 load_local_env()
 
@@ -75,12 +77,15 @@ def _get_api_key_from_db(provider: str) -> str:
 
 _db_tongyi_key = _get_api_key_from_db("tongyi")
 _db_siliconflow_key = _get_api_key_from_db("siliconflow")
+validate_runtime_environment(
+    db_backed_llm_keys_available=bool(_db_tongyi_key or _db_siliconflow_key)
+)
 
 SILICONFLOW_API_KEY = _db_siliconflow_key if _db_siliconflow_key else os.getenv("SILICONFLOW_API_KEY", "")
 TONGYI_API_KEY = _db_tongyi_key if _db_tongyi_key else os.getenv("TONGYI_API_KEY", "")
 
-EMBEDDING_PROVIDER = "local"
-RERANKER_PROVIDER = "local"
+EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+RERANKER_PROVIDER = os.getenv("RERANKER_PROVIDER", "local").strip().lower()
 
 LOCAL_EMBEDDING_MODEL_PATH = os.path.join(BASE_DIR, "models", "bge-base-zh-v1.5")
 LOCAL_RERANKER_MODEL_PATH = os.path.join(BASE_DIR, "models", "bge-reranker-base")
@@ -104,6 +109,7 @@ RERANKER_CONFIG = {
     "api_key": SILICONFLOW_API_KEY,
     "base_url": SILICONFLOW_BASE_URL
 }
+LOCAL_RERANKER_BATCH_SIZE = int(os.getenv("LOCAL_RERANKER_BATCH_SIZE", "16"))
 
 
 def _resolve_llm_runtime() -> tuple[str, dict]:
@@ -141,6 +147,7 @@ FAQ_DATA_PATH = os.path.join(DATA_DIR, "FAQ_data", "changjian.json")
 RAW_DATA_DIR = os.path.join(DATA_DIR, "raw_data")
 FAQ_VECTORSTORE_PATH = os.path.join(BASE_DIR, "database", "FAQ_vectorstore")
 DOC_VECTORSTORE_PATH = os.path.join(BASE_DIR, "database", "RAG_vectorstore")
+VECTORSTORE_KEEP_VERSIONS = int(os.getenv("VECTORSTORE_KEEP_VERSIONS", "3"))
 LOG_DIR = os.path.join(BASE_DIR, "logs")
 
 CHUNK_SIZE = 512

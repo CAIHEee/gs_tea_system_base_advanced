@@ -28,6 +28,7 @@ class ServerConfig:
     # 性能配置
     LIMIT_CONCURRENCY: int = int(os.getenv("LIMIT_CONCURRENCY", 100))
     TIMEOUT_KEEP_ALIVE: int = int(os.getenv("TIMEOUT_KEEP_ALIVE", 5))
+    BLOCKING_IO_MAX_WORKERS: int = int(os.getenv("BLOCKING_IO_MAX_WORKERS", 16))
     
     # SSL 配置（生产环境）
     SSL_KEYFILE: str = os.getenv("SSL_KEYFILE", "")
@@ -65,6 +66,9 @@ class ServerConfig:
         print(f"  RELOAD: {cls.RELOAD}")
         print(f"  LOG_LEVEL: {cls.LOG_LEVEL}")
         print(f"  ACCESS_LOG: {cls.ACCESS_LOG}")
+        print(f"  LIMIT_CONCURRENCY: {cls.LIMIT_CONCURRENCY}")
+        print(f"  TIMEOUT_KEEP_ALIVE: {cls.TIMEOUT_KEEP_ALIVE}")
+        print(f"  BLOCKING_IO_MAX_WORKERS: {cls.BLOCKING_IO_MAX_WORKERS}")
         print("=" * 50)
 
 

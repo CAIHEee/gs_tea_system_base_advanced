@@ -1,8 +1,9 @@
-﻿import logging
+import hashlib
+import json
+import logging
 import os
 import sys
-import hashlib
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import requests
 from langchain_core.documents import Document
@@ -19,6 +20,20 @@ for path in (_src_dir, _advanced_rag_dir):
 from src.config import config as config_module
 
 logger = logging.getLogger(__name__)
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+CONNECT_TIMEOUT_SECONDS = _env_float("CONNECT_TIMEOUT", 5.0)
+LLM_TIMEOUT_SECONDS = _env_float("LLM_TIMEOUT", 120.0)
 
 
 def mask_key_fingerprint(value: str) -> str:
@@ -81,35 +96,70 @@ class OpenAICompatibleLLM(LLM):
             raise ValueError("API key is not configured")
 
         logger.info(
-            f"Initialized LLM provider={self.provider} model={self.model} "
-            f"pid={os.getpid()} key_fp={mask_key_fingerprint(self.api_key)}"
+            "Initialized LLM provider=%s model=%s pid=%s key_fp=%s",
+            self.provider,
+            self.model,
+            os.getpid(),
+            mask_key_fingerprint(self.api_key),
         )
 
     @property
     def _llm_type(self) -> str:
         return self.provider
 
-    def _request(self, messages: List[Dict[str, str]], stop=None, temperature: Optional[float] = None, max_tokens: Optional[int] = None) -> str:
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+    def _build_payload(
+        self,
+        messages: List[Dict[str, str]],
+        *,
+        stop=None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        stream: bool = False,
+    ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature if temperature is None else temperature,
             "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
-            "stream": False,
+            "stream": stream,
         }
         if stop:
             payload["stop"] = stop
+        return payload
+
+    def _request(
+        self,
+        messages: List[Dict[str, str]],
+        stop=None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = self._build_payload(
+            messages,
+            stop=stop,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=False,
+        )
 
         try:
             logger.info(
-                f"LLM request provider={self.provider} pid={os.getpid()} "
-                f"key_fp={mask_key_fingerprint(self.api_key)} message_count={len(messages)}"
+                "LLM request provider=%s pid=%s key_fp=%s message_count=%s",
+                self.provider,
+                os.getpid(),
+                mask_key_fingerprint(self.api_key),
+                len(messages),
             )
-            response = requests.post(self.chat_url, headers=headers, json=payload, timeout=120)
+            response = requests.post(
+                self.chat_url,
+                headers=headers,
+                json=payload,
+                timeout=(CONNECT_TIMEOUT_SECONDS, LLM_TIMEOUT_SECONDS),
+            )
             if response.status_code != 200:
                 logger.error("LLM API error provider=%s status=%s body=%s", self.provider, response.status_code, response.text)
                 response.raise_for_status()
@@ -121,6 +171,80 @@ class OpenAICompatibleLLM(LLM):
         except Exception as exc:
             logger.error("Failed to parse LLM response provider=%s error=%s", self.provider, exc)
             raise
+
+    def _extract_stream_delta(self, payload: Dict[str, Any]) -> str:
+        choices = payload.get("choices") or []
+        if not choices:
+            return ""
+
+        choice = choices[0] or {}
+        delta = choice.get("delta") or {}
+        if isinstance(delta, dict):
+            content = delta.get("content")
+            if isinstance(content, str):
+                return content
+
+        message = choice.get("message") or {}
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+
+        text = choice.get("text")
+        if isinstance(text, str):
+            return text
+        return ""
+
+    def stream_chat(
+        self,
+        messages: List[Dict[str, str]],
+        stop=None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> Iterator[str]:
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = self._build_payload(
+            messages,
+            stop=stop,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+
+        with requests.post(
+            self.chat_url,
+            headers=headers,
+            json=payload,
+            timeout=(CONNECT_TIMEOUT_SECONDS, LLM_TIMEOUT_SECONDS),
+            stream=True,
+        ) as response:
+            if response.status_code != 200:
+                logger.error("LLM stream API error provider=%s status=%s body=%s", self.provider, response.status_code, response.text)
+                response.raise_for_status()
+
+            for raw_line in response.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+
+                data = line[5:].strip()
+                if not data or data == "[DONE]":
+                    break
+
+                try:
+                    payload = json.loads(data)
+                except json.JSONDecodeError:
+                    logger.debug("Skip non-json stream chunk provider=%s chunk=%s", self.provider, data)
+                    continue
+
+                chunk = self._extract_stream_delta(payload)
+                if chunk:
+                    yield chunk
 
     def _call(self, prompt: str, stop=None, run_manager=None, **kwargs) -> str:
         del run_manager, kwargs
@@ -135,7 +259,13 @@ class ResponseGenerator:
         self.llm = llm or OpenAICompatibleLLM()
         logger.info("Initialized response generator")
 
-    def generate(self, query: str, context: str, history: Optional[List[Dict[str, str]]] = None, system_prompt: Optional[str] = None) -> str:
+    def build_messages(
+        self,
+        query: str,
+        context: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        system_prompt: Optional[str] = None,
+    ) -> List[Dict[str, str]]:
         history = history or []
         system_prompt = system_prompt or (
             "你是茶叶客服知识问答助手，专门解答茶叶相关问题。"
@@ -143,29 +273,58 @@ class ResponseGenerator:
             "语气专业、友好、简洁。"
         )
         messages = [{"role": "system", "content": system_prompt}, *history]
-        messages.append({
-            "role": "user",
-            "content": f"背景资料:\n{context}\n\n问题:\n{query}\n\n请基于背景资料作答。",
-        })
+        messages.append(
+            {
+                "role": "user",
+                "content": f"背景资料:\n{context}\n\n问题:\n{query}\n\n请基于背景资料作答。",
+            }
+        )
+        return messages
+
+    def generate(
+        self,
+        query: str,
+        context: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        system_prompt: Optional[str] = None,
+    ) -> str:
+        messages = self.build_messages(query, context, history, system_prompt)
         try:
             return self.llm.chat(messages)
         except Exception as exc:
             logger.error("Failed to generate answer: %s", exc)
             return "抱歉，我无法生成回答，请稍后再试。"
 
-    def generate_with_citations(self, query: str, documents: List[Document], history: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
+    def stream_generate(
+        self,
+        query: str,
+        context: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        system_prompt: Optional[str] = None,
+    ) -> Iterator[str]:
+        messages = self.build_messages(query, context, history, system_prompt)
+        return self.llm.stream_chat(messages)
+
+    def generate_with_citations(
+        self,
+        query: str,
+        documents: List[Document],
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
         context_parts: List[str] = []
         references: List[Dict[str, Any]] = []
         for index, doc in enumerate(documents, start=1):
             source = doc.metadata.get("source", "未知来源")
             snippet = doc.page_content.strip()
             context_parts.append(f"[来源 {index}: {source}]\n{snippet}")
-            references.append({
-                "index": index,
-                "source": source,
-                "snippet": snippet[:400],
-                "created_at": doc.metadata.get("created_at", ""),
-            })
+            references.append(
+                {
+                    "index": index,
+                    "source": source,
+                    "snippet": snippet[:400],
+                    "created_at": doc.metadata.get("created_at", ""),
+                }
+            )
 
         answer = self.generate(
             query,
