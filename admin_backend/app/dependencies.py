@@ -11,11 +11,15 @@ from app.config import settings
 security = HTTPBearer(auto_error=False)
 
 
+def _should_bypass_auth() -> bool:
+    return settings.DEBUG and not settings.is_production and settings.DEV_AUTH_BYPASS_ENABLED
+
+
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: Session = Depends(get_db)
 ) -> User:
-    if settings.DEBUG:
+    if _should_bypass_auth():
         user = db.query(User).filter(User.username == "admin").first()
         if user:
             return user
@@ -54,7 +58,7 @@ def get_current_active_user(
 def require_admin(
     current_user: User = Depends(get_current_user)
 ) -> User:
-    if settings.DEBUG:
+    if _should_bypass_auth():
         return current_user
     if current_user.role != UserRole.ADMIN.value:
         raise ForbiddenException("需要管理员权限")
@@ -64,7 +68,7 @@ def require_admin(
 def require_operator_or_admin(
     current_user: User = Depends(get_current_user)
 ) -> User:
-    if settings.DEBUG:
+    if _should_bypass_auth():
         return current_user
     if current_user.role not in [UserRole.OPERATOR.value, UserRole.ADMIN.value]:
         raise ForbiddenException("权限不足")

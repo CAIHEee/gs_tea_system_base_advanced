@@ -1,4 +1,4 @@
-import type { ApiResponseData } from "@/types/api"
+import type { ApiResponseData, PaginatedApiResponseData } from "@/types/api"
 
 export interface Faq {
   id: string
@@ -13,15 +13,7 @@ export interface FaqListParams {
   page_size?: number
 }
 
-export interface FaqListPayload {
-  list: Faq[]
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
-}
-
-export type FaqListResponseData = ApiResponseData<FaqListPayload>
+export type FaqListResponseData = PaginatedApiResponseData<Faq>
 
 export interface FaqImportItem {
   question: string
@@ -30,6 +22,13 @@ export interface FaqImportItem {
 
 export interface FaqImportParams {
   faqs: FaqImportItem[]
+  description?: string
+}
+
+export interface FaqUpdateParams {
+  question: string
+  answer: string
+  source?: string
   description?: string
 }
 
@@ -79,15 +78,7 @@ export interface DocumentListParams {
   page_size?: number
 }
 
-export interface DocumentListPayload {
-  list: Document[]
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
-}
-
-export type DocumentListResponseData = ApiResponseData<DocumentListPayload>
+export type DocumentListResponseData = PaginatedApiResponseData<Document>
 
 export interface DocumentTextParams {
   text: string
@@ -113,12 +104,7 @@ export interface VersionsParams {
   page_size?: number
 }
 
-export type VersionsResponseData = ApiResponseData<Version[]> & {
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
-}
+export type VersionsResponseData = PaginatedApiResponseData<Version>
 
 export interface RebuildParams {
   type: "faq" | "document"

@@ -13,12 +13,11 @@ from app.models.user import User
 from app.schemas.knowledge import (
     BatchDocumentUploadResult,
     DocumentResponse,
-    DocumentListResponse,
     FAQFromLogsRequest,
     FAQFromLogsResponse,
     FAQImportRequest,
-    FAQListResponse,
     FAQResponse,
+    FAQUpdateRequest,
     ImportResult,
     KnowledgeStatusResponse,
     KnowledgeVersionResponse,
@@ -51,21 +50,18 @@ def get_knowledge_status(
     return success_response(KnowledgeStatusResponse(**KnowledgeService.get_status(db)))
 
 
-@router.get("/faq", response_model=ResponseModel[FAQListResponse], summary="Get FAQ list")
+@router.get("/faq", response_model=PaginatedResponse[FAQResponse], summary="Get FAQ list")
 def get_faq_list(
     page: int = Query(default=1, ge=1, description="page"),
     page_size: int = Query(default=20, ge=1, le=100, description="page size"),
     current_user: User = Depends(require_operator_or_admin),
 ):
     result = KnowledgeService.get_faq_list(page=page, page_size=page_size)
-    return success_response(
-        FAQListResponse(
-            list=[FAQResponse(**item) for item in result.get("list", [])],
-            total=result.get("total", 0),
-            page=result.get("page", page),
-            page_size=result.get("page_size", page_size),
-            total_pages=result.get("total_pages", 0),
-        )
+    return paginated_response(
+        [FAQResponse(**item) for item in result.get("list", [])],
+        result.get("total", 0),
+        result.get("page", page),
+        result.get("page_size", page_size),
     )
 
 
@@ -82,6 +78,25 @@ def import_faq(
         description=faq_data.description,
     )
     return success_response(ImportResult(**result), "FAQ import succeeded")
+
+
+@router.put("/faq/{faq_id}", response_model=ResponseModel[ImportResult], summary="Update FAQ")
+def update_faq(
+    faq_id: str,
+    faq_data: FAQUpdateRequest,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    result = KnowledgeService.update_faq(
+        db=db,
+        faq_id=faq_id,
+        question=faq_data.question,
+        answer=faq_data.answer,
+        operator_id=current_user.id,
+        source=faq_data.source,
+        description=faq_data.description,
+    )
+    return success_response(ImportResult(**result), "FAQ update succeeded")
 
 
 @router.post("/faq/upload", response_model=ResponseModel[ImportResult], summary="Upload FAQ file")
@@ -142,21 +157,18 @@ def delete_document(document_id: str, current_user: User = Depends(require_admin
     return success_response(message="Document deleted successfully")
 
 
-@router.get("/documents", response_model=ResponseModel[DocumentListResponse], summary="Get document list")
+@router.get("/documents", response_model=PaginatedResponse[DocumentResponse], summary="Get document list")
 def get_document_list(
     page: int = Query(default=1, ge=1, description="page"),
     page_size: int = Query(default=20, ge=1, le=100, description="page size"),
     current_user: User = Depends(require_operator_or_admin),
 ):
     result = KnowledgeService.get_document_list(page=page, page_size=page_size)
-    return success_response(
-        DocumentListResponse(
-            list=[DocumentResponse(**item) for item in result.get("list", [])],
-            total=result.get("total", 0),
-            page=result.get("page", page),
-            page_size=result.get("page_size", page_size),
-            total_pages=result.get("total_pages", 0),
-        )
+    return paginated_response(
+        [DocumentResponse(**item) for item in result.get("list", [])],
+        result.get("total", 0),
+        result.get("page", page),
+        result.get("page_size", page_size),
     )
 
 

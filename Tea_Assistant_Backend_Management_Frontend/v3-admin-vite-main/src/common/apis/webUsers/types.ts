@@ -1,4 +1,4 @@
-﻿import type { ApiResponseData } from "@/types/api"
+import type { ApiResponseData, PaginatedApiResponseData } from "@/types/api"
 
 export interface WebUser {
   id: number
@@ -20,12 +20,7 @@ export interface WebUserListParams {
   is_active?: boolean
 }
 
-export interface WebUserListResponseData extends ApiResponseData<WebUser[]> {
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
-}
+export type WebUserListResponseData = PaginatedApiResponseData<WebUser>
 
 export type WebUserDetailResponseData = ApiResponseData<WebUser>
 
@@ -76,13 +71,7 @@ export interface SessionListParams {
   include_archived?: boolean
 }
 
-export type SessionListResponseData = ApiResponseData<{
-  list: Session[]
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
-}>
+export type SessionListResponseData = PaginatedApiResponseData<Session>
 
 export interface SessionMessage {
   id: number

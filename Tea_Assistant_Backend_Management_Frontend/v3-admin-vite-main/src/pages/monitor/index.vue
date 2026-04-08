@@ -15,6 +15,31 @@ const health = ref<Health | null>(null)
 
 const timer = ref<number>()
 
+function normalizeHealth(payload: any): Health {
+  const adminStatus = payload?.admin_backend?.status ?? payload?.admin_backend ?? "error"
+  const ragStatus = payload?.rag_service?.data?.status ?? payload?.rag_service?.status ?? payload?.rag_service ?? "unknown"
+  return {
+    admin_backend: adminStatus === "healthy" ? "ok" : adminStatus,
+    rag_service: ragStatus === "healthy" ? "ok" : ragStatus
+  }
+}
+
+function normalizeAlerts(payload: any): Alert[] {
+  const adminAlerts = Array.isArray(payload?.admin_backend) ? payload.admin_backend : []
+  const ragAlerts = Array.isArray(payload?.rag_service) ? payload.rag_service : payload?.rag_service?.alerts ?? []
+  return [...adminAlerts, ...ragAlerts]
+}
+
+function normalizeMetrics(payload: any): Metrics {
+  const adminMetrics = payload?.admin_backend ?? {}
+  const ragMetrics = payload?.rag_service ?? {}
+  return {
+    ...(ragMetrics || {}),
+    requests_total: adminMetrics.request_total ?? ragMetrics.requests_total ?? 0,
+    avg_latency_ms: payload?.rag_latency_ms ?? ragMetrics.avg_latency_ms ?? 0
+  }
+}
+
 const fetchData = async () => {
   loading.value = true
   try {
@@ -23,9 +48,9 @@ const fetchData = async () => {
       getAlertsApi(),
       getHealthApi()
     ])
-    metrics.value = metricsRes.data
-    alerts.value = alertsRes.data.alerts
-    health.value = healthRes.data
+    metrics.value = normalizeMetrics(metricsRes.data)
+    alerts.value = normalizeAlerts(alertsRes.data)
+    health.value = normalizeHealth(healthRes.data)
   } catch (error) {
     ElMessage.error("获取监控数据失败")
   } finally {

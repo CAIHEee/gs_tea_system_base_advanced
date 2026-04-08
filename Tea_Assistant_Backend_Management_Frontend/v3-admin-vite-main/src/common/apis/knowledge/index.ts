@@ -27,6 +27,15 @@ export function importFaqApi(data: Knowledge.FaqImportParams) {
   })
 }
 
+/** 更新 FAQ */
+export function updateFaqApi(id: string, data: Knowledge.FaqUpdateParams) {
+  return request<Knowledge.FaqImportResponseData>({
+    url: `knowledge/faq/${id}`,
+    method: "put",
+    data
+  })
+}
+
 /** 上传 FAQ 文件 */
 export function uploadFaqFileApi(file: File, description?: string) {
   const formData = new FormData()

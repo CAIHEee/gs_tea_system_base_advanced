@@ -32,6 +32,13 @@ watch(
   () => props.visible,
   async (val) => {
     dialogVisible.value = val
+    if (!val) {
+      activeTab.value = "info"
+      sessions.value = []
+      messages.value = []
+      currentSession.value = null
+      return
+    }
     if (val && props.user) {
       await loadSessions()
     }
@@ -45,15 +52,17 @@ watch(dialogVisible, (val) => {
 async function loadSessions() {
   if (!props.user) return
   loading.value = true
+  sessions.value = []
   messages.value = []
   currentSession.value = null
   try {
     const res = await getUserSessionsApi(props.user.id, { page: 1, page_size: 100 })
-    sessions.value = res.data.list
+    sessions.value = Array.isArray(res.data) ? res.data : []
     if (sessions.value.length) {
       await handleSelectSession(sessions.value[0])
     }
   } catch (error) {
+    sessions.value = []
     ElMessage.error(error instanceof Error ? error.message : "获取会话列表失败")
   } finally {
     loading.value = false
@@ -62,9 +71,11 @@ async function loadSessions() {
 
 async function handleSelectSession(session: Session) {
   currentSession.value = session
+  messages.value = []
   detailLoading.value = true
   try {
     const res = await getSessionDetailApi(session.session_id)
+    currentSession.value = res.data.session
     messages.value = res.data.messages || []
   } catch (error) {
     messages.value = []

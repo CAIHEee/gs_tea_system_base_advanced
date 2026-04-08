@@ -14,6 +14,29 @@ from app.utils.exceptions import ConflictException, NotFoundException
 
 class WebUserService:
     @staticmethod
+    def _session_count_subquery(db: Session):
+        return (
+            db.query(
+                UserSession.user_id.label("user_id"),
+                func.count(UserSession.id).label("session_count"),
+            )
+            .group_by(UserSession.user_id)
+            .subquery()
+        )
+
+    @staticmethod
+    def _message_count_subquery(db: Session):
+        return (
+            db.query(
+                UserSession.user_id.label("user_id"),
+                func.count(SessionMessage.id).label("message_count"),
+            )
+            .join(SessionMessage, SessionMessage.session_id == UserSession.session_id)
+            .group_by(UserSession.user_id)
+            .subquery()
+        )
+
+    @staticmethod
     def get_user_list(
         db: Session,
         page: int = 1,
@@ -21,7 +44,14 @@ class WebUserService:
         keyword: Optional[str] = None,
         is_active: Optional[bool] = None,
     ) -> Tuple[List[Dict], int]:
-        query = db.query(WebUser)
+        session_count_subquery = WebUserService._session_count_subquery(db)
+        query = (
+            db.query(
+                WebUser,
+                func.coalesce(session_count_subquery.c.session_count, 0).label("session_count"),
+            )
+            .outerjoin(session_count_subquery, session_count_subquery.c.user_id == WebUser.id)
+        )
 
         if keyword:
             query = query.filter(
@@ -34,64 +64,48 @@ class WebUserService:
             query = query.filter(WebUser.is_active == (1 if is_active else 0))
 
         total = query.count()
-        users = (
+        rows = (
             query.order_by(WebUser.created_at.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
         )
 
-        result = []
-        for user in users:
-            session_count = (
-                db.query(func.count(UserSession.id))
-                .filter(UserSession.user_id == user.id)
-                .scalar()
-                or 0
-            )
-
-            result.append(
-                {
-                    "id": user.id,
-                    "username": user.username,
-                    "phone": user.phone,
-                    "nickname": user.nickname,
-                    "avatar_url": user.avatar_url,
-                    "is_active": bool(user.is_active),
-                    "last_login": user.last_login,
-                    "created_at": user.created_at,
-                    "session_count": session_count,
-                }
-            )
-
-        return result, total
+        return [
+            {
+                "id": user.id,
+                "username": user.username,
+                "phone": user.phone,
+                "nickname": user.nickname,
+                "avatar_url": user.avatar_url,
+                "is_active": bool(user.is_active),
+                "last_login": user.last_login,
+                "created_at": user.created_at,
+                "session_count": int(session_count or 0),
+            }
+            for user, session_count in rows
+        ], total
 
     @staticmethod
     def get_user_detail(db: Session, user_id: int) -> Dict:
-        user = db.query(WebUser).filter(WebUser.id == user_id).first()
-        if not user:
-            raise NotFoundException(f"用户不存在: {user_id}")
+        session_count_subquery = WebUserService._session_count_subquery(db)
+        message_count_subquery = WebUserService._message_count_subquery(db)
 
-        session_count = (
-            db.query(func.count(UserSession.id))
-            .filter(UserSession.user_id == user.id)
-            .scalar()
-            or 0
-        )
-
-        session_ids = db.query(UserSession.session_id).filter(UserSession.user_id == user.id).all()
-        session_id_list = [session_id for (session_id,) in session_ids]
-
-        if session_id_list:
-            message_count = (
-                db.query(func.count(SessionMessage.id))
-                .filter(SessionMessage.session_id.in_(session_id_list))
-                .scalar()
-                or 0
+        row = (
+            db.query(
+                WebUser,
+                func.coalesce(session_count_subquery.c.session_count, 0).label("session_count"),
+                func.coalesce(message_count_subquery.c.message_count, 0).label("message_count"),
             )
-        else:
-            message_count = 0
+            .outerjoin(session_count_subquery, session_count_subquery.c.user_id == WebUser.id)
+            .outerjoin(message_count_subquery, message_count_subquery.c.user_id == WebUser.id)
+            .filter(WebUser.id == user_id)
+            .first()
+        )
+        if not row:
+            raise NotFoundException(f"User not found: {user_id}")
 
+        user, session_count, message_count = row
         return {
             "id": user.id,
             "username": user.username,
@@ -103,8 +117,8 @@ class WebUserService:
             "last_login": user.last_login,
             "created_at": user.created_at,
             "updated_at": user.updated_at,
-            "session_count": session_count,
-            "message_count": message_count,
+            "session_count": int(session_count or 0),
+            "message_count": int(message_count or 0),
         }
 
     @staticmethod
@@ -118,12 +132,12 @@ class WebUserService:
         if phone:
             existing = db.query(WebUser).filter(WebUser.phone == phone).first()
             if existing:
-                raise ConflictException(f"手机号已注册: {phone}")
+                raise ConflictException(f"Phone already registered: {phone}")
 
         if username:
             existing = db.query(WebUser).filter(WebUser.username == username).first()
             if existing:
-                raise ConflictException(f"用户名已存在: {username}")
+                raise ConflictException(f"Username already exists: {username}")
 
         password_hash = None
         if password:
@@ -132,7 +146,7 @@ class WebUserService:
         user = WebUser(
             username=username,
             phone=phone,
-            nickname=nickname or username or f"用户{datetime.now().strftime('%Y%m%d%H%M%S')}",
+            nickname=nickname or username or f"user{datetime.now().strftime('%Y%m%d%H%M%S')}",
             password_hash=password_hash,
             is_active=1,
         )
@@ -153,12 +167,12 @@ class WebUserService:
     ) -> WebUser:
         user = db.query(WebUser).filter(WebUser.id == user_id).first()
         if not user:
-            raise NotFoundException(f"用户不存在: {user_id}")
+            raise NotFoundException(f"User not found: {user_id}")
 
         if username is not None:
             existing = db.query(WebUser).filter(WebUser.username == username, WebUser.id != user_id).first()
             if existing:
-                raise ConflictException(f"用户名已存在: {username}")
+                raise ConflictException(f"Username already exists: {username}")
             user.username = username
 
         if nickname is not None:
@@ -178,7 +192,7 @@ class WebUserService:
     def delete_user(db: Session, user_id: int) -> bool:
         user = db.query(WebUser).filter(WebUser.id == user_id).first()
         if not user:
-            raise NotFoundException(f"用户不存在: {user_id}")
+            raise NotFoundException(f"User not found: {user_id}")
 
         db.query(UserSession).filter(UserSession.user_id == user_id).update({"user_id": None})
         db.query(ChatLog).filter(ChatLog.user_id == user_id).update({"user_id": None})
@@ -197,9 +211,9 @@ class WebUserService:
     ) -> Tuple[List[Dict], int]:
         user = db.query(WebUser).filter(WebUser.id == user_id).first()
         if not user:
-            raise NotFoundException(f"用户不存在: {user_id}")
+            raise NotFoundException(f"User not found: {user_id}")
 
-        query = db.query(UserSession).filter(UserSession.user_id == user_id)
+        query = db.query(UserSession).filter(UserSession.user_id == user_id, UserSession.is_deleted == 0)
         if not include_archived:
             query = query.filter(UserSession.is_archived == 0)
 
@@ -242,7 +256,7 @@ class WebUserService:
     ) -> Dict:
         session = db.query(UserSession).filter(UserSession.session_id == session_id).first()
         if not session:
-            raise NotFoundException(f"会话不存在: {session_id}")
+            raise NotFoundException(f"Session not found: {session_id}")
 
         query = db.query(SessionMessage).filter(SessionMessage.session_id == session_id)
         total = query.count()
@@ -303,16 +317,17 @@ class WebUserService:
         total_sessions = db.query(func.count(UserSession.id)).scalar() or 0
         total_messages = db.query(func.count(SessionMessage.id)).scalar() or 0
 
-        today = datetime.now().date()
+        today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        next_day = datetime.fromordinal(today_start.toordinal() + 1)
         today_users = (
             db.query(func.count(WebUser.id))
-            .filter(func.date(WebUser.created_at) == today)
+            .filter(WebUser.created_at >= today_start, WebUser.created_at < next_day)
             .scalar()
             or 0
         )
         today_sessions = (
             db.query(func.count(UserSession.id))
-            .filter(func.date(UserSession.created_at) == today)
+            .filter(UserSession.created_at >= today_start, UserSession.created_at < next_day)
             .scalar()
             or 0
         )

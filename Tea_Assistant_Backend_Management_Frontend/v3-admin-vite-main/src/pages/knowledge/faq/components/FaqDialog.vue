@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
-import { importFaqApi } from "@@/apis/knowledge"
+import { importFaqApi, updateFaqApi } from "@@/apis/knowledge"
 import type { Faq } from "@@/apis/knowledge/types"
 
 interface Props {
@@ -47,7 +47,8 @@ watch(
       form.questionsText = props.rowData.question
       form.answer = props.rowData.answer
       form.source = props.rowData.source || ""
-    } else if (val && props.type === "create") {
+      formRef.value?.clearValidate()
+    } else if (val) {
       resetForm()
     }
   }
@@ -85,17 +86,32 @@ async function handleSubmit() {
 
     formLoading.value = true
     try {
-      await importFaqApi({
-        faqs: questions.map(question => ({
-          question,
-          answer: form.answer
-        })),
-        description: form.source || undefined
-      })
-      ElMessage.success(`导入成功，已写入 ${questions.length} 条问答`)
+      if (props.type === "edit") {
+        if (!props.id) {
+          throw new Error("FAQ ID 缺失，无法更新")
+        }
+
+        await updateFaqApi(props.id, {
+          question: questions[0],
+          answer: form.answer,
+          source: form.source || undefined,
+          description: "FAQ edited from admin panel"
+        })
+        ElMessage.success("FAQ 更新成功")
+      } else {
+        await importFaqApi({
+          faqs: questions.map(question => ({
+            question,
+            answer: form.answer
+          })),
+          description: form.source || undefined
+        })
+        ElMessage.success(`导入成功，已写入 ${questions.length} 条问答`)
+      }
+
       emit("success")
     } catch (error) {
-      ElMessage.error(error instanceof Error ? error.message : "导入失败")
+      ElMessage.error(error instanceof Error ? error.message : props.type === "edit" ? "FAQ 更新失败" : "FAQ 导入失败")
     } finally {
       formLoading.value = false
     }
@@ -119,7 +135,7 @@ function handleClose() {
       type="info"
       :closable="false"
       :title="type === 'edit' ? '修改说明' : '录入说明'"
-      :description="type === 'edit' ? '修改后将作为新条目导入，原条目不会被覆盖。' : '支持多问一答：在问题列表中每行输入一个问题，导入时共用同一个答案。'"
+      :description="type === 'edit' ? '编辑时会直接更新当前 FAQ 内容，不会再额外新增重复记录。' : '支持多问一答：在问题列表中每行输入一个问题，导入时共用同一个答案。'"
     />
 
     <el-form

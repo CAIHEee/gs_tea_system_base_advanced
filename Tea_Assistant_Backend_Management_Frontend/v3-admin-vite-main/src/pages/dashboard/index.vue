@@ -24,6 +24,25 @@ function getMetricValue(metricKey: string) {
   return monitorSummary.value?.metrics?.[metricKey]?.value ?? 0
 }
 
+function normalizeHealth(payload: any): Health {
+  const adminStatus = payload?.admin_backend?.status ?? payload?.admin_backend ?? "error"
+  const ragStatus = payload?.rag_service?.data?.status ?? payload?.rag_service?.status ?? payload?.rag_service ?? "unknown"
+  return {
+    admin_backend: adminStatus === "healthy" ? "ok" : adminStatus,
+    rag_service: ragStatus === "healthy" ? "ok" : ragStatus
+  }
+}
+
+function normalizeAlerts(payload: any): Alert[] {
+  const adminAlerts = Array.isArray(payload?.admin_backend) ? payload.admin_backend : []
+  const ragAlerts = Array.isArray(payload?.rag_service) ? payload.rag_service : payload?.rag_service?.alerts ?? []
+  return [...adminAlerts, ...ragAlerts]
+}
+
+function normalizeMetricsSummary(payload: any): MetricsSummary {
+  return payload?.rag_service ?? payload
+}
+
 const cpuPercent = computed(() => Number(getMetricValue("system.cpu_percent").toFixed(1)))
 const memoryPercent = computed(() => Number(getMetricValue("system.memory_percent").toFixed(1)))
 const diskPercent = computed(() => Number(getMetricValue("system.disk_percent").toFixed(1)))
@@ -88,9 +107,9 @@ async function fetchData() {
     ])
 
     logStats.value = logStatsRes.data
-    monitorSummary.value = metricsRes.data
-    alertList.value = alertsRes.data.alerts
-    health.value = healthRes.data
+    monitorSummary.value = normalizeMetricsSummary(metricsRes.data)
+    alertList.value = normalizeAlerts(alertsRes.data)
+    health.value = normalizeHealth(healthRes.data)
     userStats.value = userStatsRes.data
   } catch {
     ElMessage.error("获取首页统计信息失败")

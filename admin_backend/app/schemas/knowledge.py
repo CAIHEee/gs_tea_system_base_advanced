@@ -23,6 +23,13 @@ class FAQImportRequest(BaseModel):
     description: Optional[str] = Field(None, max_length=500, description="导入描述")
 
 
+class FAQUpdateRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500, description="闂")
+    answer: str = Field(..., min_length=1, max_length=2000, description="绛旀")
+    source: Optional[str] = Field(None, max_length=100, description="鏉ユ簮")
+    description: Optional[str] = Field(None, max_length=500, description="鏇存柊鎻忚堪")
+
+
 class FAQResponse(BaseModel):
     id: str
     question: str
@@ -36,22 +43,6 @@ class DocumentResponse(BaseModel):
     content: str
     source: str
     created_at: Optional[str] = None
-
-
-class FAQListResponse(BaseModel):
-    list: List[FAQResponse]
-    total: int
-    page: int
-    page_size: int
-    total_pages: int
-
-
-class DocumentListResponse(BaseModel):
-    list: List[DocumentResponse]
-    total: int
-    page: int
-    page_size: int
-    total_pages: int
 
 
 class KnowledgeVersionResponse(BaseModel):

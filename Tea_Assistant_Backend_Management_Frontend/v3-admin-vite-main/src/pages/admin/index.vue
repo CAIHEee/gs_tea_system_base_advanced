@@ -5,7 +5,6 @@ import { getUserListApi, deleteUserApi, updateUserApi } from "@/common/apis/admi
 import type { User, UserListParams } from "@/common/apis/admin/types"
 import { formatDateTime } from "@@/utils/datetime"
 import AdminDialog from "./components/AdminDialog.vue"
-import AdminSearch from "./components/AdminSearch.vue"
 import ConfirmDialog from "../../components/ConfirmDialog/index.vue"
 
 import { useUserStore } from "@/pinia/stores/user"
@@ -65,16 +64,6 @@ const fetchData = async () => {
   } finally {
     loading.value = false
   }
-}
-
-const handleSearch = (params: UserListParams) => {
-  Object.assign(searchForm, params)
-  fetchData()
-}
-
-const handleReset = () => {
-  searchForm.page = 1
-  fetchData()
 }
 
 const handleCreate = () => {
@@ -150,14 +139,6 @@ onMounted(() => {
 <template>
   <div class="app-container">
     <el-card shadow="never">
-      <AdminSearch
-        :form="searchForm"
-        @search="handleSearch"
-        @reset="handleReset"
-      />
-    </el-card>
-
-    <el-card shadow="never" class="table-card">
       <template #header>
         <div class="card-header">
           <span>管理员列表</span>
@@ -286,10 +267,6 @@ onMounted(() => {
 
 .mb-4 {
   margin-bottom: 20px;
-}
-
-.table-card {
-  margin-top: 20px;
 }
 
 .perm-card {

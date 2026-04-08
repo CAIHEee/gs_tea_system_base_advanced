@@ -185,6 +185,43 @@ class KnowledgeService:
         }
 
     @staticmethod
+    def update_faq(
+        db: Session,
+        faq_id: str,
+        question: str,
+        answer: str,
+        operator_id: int,
+        source: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        remote_result = KnowledgeService._request(
+            "PUT",
+            f"/api/admin/knowledge/faq/{faq_id}",
+            json_body={
+                "question": question,
+                "answer": answer,
+                "source": source,
+                "description": description,
+            },
+            timeout=60.0,
+        )
+
+        version = KnowledgeService._create_version(
+            db,
+            knowledge_type=KnowledgeType.FAQ,
+            operator_id=operator_id,
+            description=description or f"Updated FAQ: {question[:50]}",
+            record_count=1,
+        )
+
+        return {
+            "version_id": version.id,
+            "version": version.version,
+            "imported_count": 1,
+            "total_count": remote_result.get("total_count", 0),
+        }
+
+    @staticmethod
     def import_documents(
         db: Session,
         file_path: str,

@@ -19,6 +19,7 @@ const uploadVisible = ref(false)
 const confirmVisible = ref(false)
 const dialogType = ref<"create" | "edit">("create")
 const editId = ref<string>()
+const editRow = ref<Faq | null>(null)
 const tableData = ref<Faq[]>([])
 const total = ref(0)
 const pendingDeleteFaq = ref<Faq | null>(null)
@@ -50,10 +51,10 @@ async function fetchData() {
   loading.value = true
   try {
     const res = await getFaqListApi(searchForm)
-    tableData.value = res.data.list
-    total.value = res.data.total
-    searchForm.page = res.data.page
-    searchForm.page_size = res.data.page_size
+    tableData.value = Array.isArray(res.data) ? res.data : []
+    total.value = res.total ?? 0
+    searchForm.page = res.page ?? searchForm.page ?? 1
+    searchForm.page_size = res.page_size ?? searchForm.page_size ?? 10
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "获取 FAQ 列表失败")
   } finally {
@@ -76,6 +77,7 @@ function handleReset() {
 function handleCreate() {
   dialogType.value = "create"
   editId.value = undefined
+  editRow.value = null
   dialogVisible.value = true
 }
 
@@ -86,6 +88,7 @@ function handleUpload() {
 function handleEdit(row: Faq) {
   dialogType.value = "edit"
   editId.value = row.id
+  editRow.value = row
   dialogVisible.value = true
 }
 
@@ -209,7 +212,7 @@ onMounted(() => {
       </div>
     </el-card>
 
-    <FaqDialog v-model:visible="dialogVisible" :type="dialogType" :id="editId" @success="handleDialogSuccess" />
+    <FaqDialog v-model:visible="dialogVisible" :type="dialogType" :id="editId" :row-data="editRow" @success="handleDialogSuccess" />
     <FaqUploadDialog v-model:visible="uploadVisible" @success="handleDialogSuccess" />
     <ConfirmDialog
       v-model:visible="confirmVisible"

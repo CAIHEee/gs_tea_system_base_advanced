@@ -47,10 +47,10 @@ async function fetchData() {
   loading.value = true
   try {
     const res = await getDocumentListApi(searchForm)
-    tableData.value = res.data.list
-    total.value = res.data.total
-    searchForm.page = res.data.page
-    searchForm.page_size = res.data.page_size
+    tableData.value = Array.isArray(res.data) ? res.data : []
+    total.value = res.total ?? 0
+    searchForm.page = res.page ?? searchForm.page ?? 1
+    searchForm.page_size = res.page_size ?? searchForm.page_size ?? 10
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "获取文档列表失败")
   } finally {

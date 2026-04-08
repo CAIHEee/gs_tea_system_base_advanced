@@ -54,7 +54,7 @@ class UserSessionResponse(BaseModel):
     user_id: Optional[int] = None
     title: Optional[str] = None
     summary: Optional[str] = None
-    source: str = "web"
+    source: Optional[str] = "web"
     message_count: int = 0
     turn_count: int = 0
     last_message_at: Optional[datetime] = None
@@ -78,7 +78,7 @@ class SessionMessageResponse(BaseModel):
     role: str
     message_index: int
     content: str
-    content_type: str = "text"
+    content_type: Optional[str] = "text"
     strategy: Optional[str] = None
     sources: Optional[List[str]] = None
     response_time_ms: Optional[int] = None

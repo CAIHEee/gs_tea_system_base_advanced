@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+import uuid
 from datetime import datetime
 
 from fastapi import FastAPI, Request
@@ -12,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from app.api import api_config, auth, chat_sessions, internal_logs, knowledge, logs, monitoring, users, web_auth, web_users
 from app.config import settings
 from app.database import init_db
+from app.monitoring_runtime import monitoring_runtime
 from app.utils.exceptions import AppException
 from app.utils.logger import logger, setup_logging
 
@@ -27,11 +30,72 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=settings.cors_allow_origins_list,
+    allow_credentials=settings.CORS_ALLOW_CREDENTIALS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def request_observability_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+    request.state.request_id = request_id
+    started_at = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+    except Exception:
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        monitoring_runtime.record_request(
+            path=request.url.path,
+            method=request.method,
+            status_code=500,
+            duration_ms=duration_ms,
+            slow_threshold_ms=settings.OBS_SLOW_REQUEST_THRESHOLD_MS,
+        )
+        logger.exception(
+            "Unhandled request failure request_id=%s method=%s path=%s duration_ms=%.2f",
+            request_id,
+            request.method,
+            request.url.path,
+            duration_ms,
+        )
+        raise
+
+    duration_ms = (time.perf_counter() - started_at) * 1000
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Response-Time"] = f"{duration_ms:.2f}ms"
+    monitoring_runtime.record_request(
+        path=request.url.path,
+        method=request.method,
+        status_code=status_code,
+        duration_ms=duration_ms,
+        slow_threshold_ms=settings.OBS_SLOW_REQUEST_THRESHOLD_MS,
+    )
+
+    if duration_ms >= settings.OBS_SLOW_REQUEST_THRESHOLD_MS:
+        logger.warning(
+            "Slow request request_id=%s method=%s path=%s status=%s duration_ms=%.2f",
+            request_id,
+            request.method,
+            request.url.path,
+            status_code,
+            duration_ms,
+        )
+    else:
+        logger.info(
+            "Request completed request_id=%s method=%s path=%s status=%s duration_ms=%.2f",
+            request_id,
+            request.method,
+            request.url.path,
+            status_code,
+            duration_ms,
+        )
+
+    return response
+
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(web_auth.router, prefix="/api")
@@ -53,6 +117,7 @@ async def app_exception_handler(request: Request, exc: AppException):
             "code": exc.status_code,
             "message": exc.message,
             "data": exc.details if exc.details else None,
+            "request_id": getattr(request.state, "request_id", None),
             "timestamp": datetime.now().isoformat(),
         },
     )
@@ -66,6 +131,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             "code": 422,
             "message": "数据验证失败",
             "data": {"errors": exc.errors()},
+            "request_id": getattr(request.state, "request_id", None),
             "timestamp": datetime.now().isoformat(),
         },
     )
@@ -73,13 +139,15 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Global exception: {str(exc)}", exc_info=True)
+    request_id = getattr(request.state, "request_id", None)
+    logger.error("Global exception request_id=%s error=%s", request_id, str(exc), exc_info=True)
     return JSONResponse(
         status_code=500,
         content={
             "code": 500,
             "message": "服务器内部错误",
             "data": None,
+            "request_id": request_id,
             "timestamp": datetime.now().isoformat(),
         },
     )
@@ -87,9 +155,9 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.on_event("startup")
 async def startup_event():
-    logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
+    logger.info("Starting %s v%s", settings.APP_NAME, settings.APP_VERSION)
     init_db()
-    logger.info("Database initialization completed")
+    logger.info("Database schema validation completed")
 
     print("\n" + "=" * 60)
     print(f"  {settings.APP_NAME} v{settings.APP_VERSION}")
@@ -122,12 +190,17 @@ def root():
 
 @app.get("/health", tags=["health"])
 def health_check():
+    metrics = monitoring_runtime.snapshot()
     return {
         "code": 200,
         "message": "ok",
         "data": {
             "status": "healthy",
             "version": settings.APP_VERSION,
+            "uptime_seconds": metrics["uptime_seconds"],
+            "request_total": metrics["request_total"],
+            "error_total": metrics["error_total"],
+            "slow_request_total": metrics["slow_request_total"],
         },
         "timestamp": datetime.now().isoformat(),
     }

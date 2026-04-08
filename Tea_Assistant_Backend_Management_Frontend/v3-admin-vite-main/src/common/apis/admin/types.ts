@@ -1,6 +1,6 @@
-import type { ApiResponseData } from "@/types/api"
+import type { ApiResponseData, PaginatedApiResponseData } from "@/types/api"
 
-/** 用户信息 */
+/** 鐢ㄦ埛淇℃伅 */
 export interface User {
   id: number
   username: string
@@ -11,31 +11,26 @@ export interface User {
   updated_at?: string
 }
 
-/** 用户列表请求参数 */
+/** 鐢ㄦ埛鍒楄〃璇锋眰鍙傛暟 */
 export interface UserListParams {
   page?: number
   page_size?: number
 }
 
-/** 用户列表响应 */
-export type UserListResponseData = ApiResponseData<User[]> & {
-  total: number
-  page: number
-  page_size: number
-  total_pages: number
-}
+/** 鐢ㄦ埛鍒楄〃鍝嶅簲 */
+export type UserListResponseData = PaginatedApiResponseData<User>
 
-/** 用户详情响应 */
+/** 鐢ㄦ埛璇︽儏鍝嶅簲 */
 export type UserDetailResponseData = ApiResponseData<User>
 
-/** 创建用户请求参数 */
+/** 鍒涘缓鐢ㄦ埛璇锋眰鍙傛暟 */
 export interface UserCreateParams {
   username: string
   password: string
   role?: string
 }
 
-/** 更新用户请求参数 */
+/** 鏇存柊鐢ㄦ埛璇锋眰鍙傛暟 */
 export interface UserUpdateParams {
   username?: string
   password?: string
