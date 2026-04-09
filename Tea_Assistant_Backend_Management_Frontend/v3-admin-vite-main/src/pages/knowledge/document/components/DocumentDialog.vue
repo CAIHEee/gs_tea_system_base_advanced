@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { importDocumentTextApi } from "@@/apis/knowledge"
@@ -27,7 +27,8 @@ const formRef = ref()
 
 const form = reactive({
   text: "",
-  source: ""
+  source: "",
+  replace_all: false
 })
 
 const rules = {
@@ -51,6 +52,7 @@ watch(dialogVisible, (val) => {
 function resetForm() {
   form.text = ""
   form.source = ""
+  form.replace_all = false
   formRef.value?.clearValidate()
 }
 
@@ -64,9 +66,10 @@ async function handleSubmit() {
     try {
       await importDocumentTextApi({
         text: form.text,
-        source: form.source || undefined
+        source: form.source || undefined,
+        replace_all: form.replace_all
       })
-      ElMessage.success("文本导入成功")
+      ElMessage.success(form.replace_all ? "文档库已覆盖重建" : "文本导入成功")
       emit("success")
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : "文本导入失败")
@@ -93,7 +96,7 @@ function handleClose() {
       ref="formRef"
       :model="form"
       :rules="rules"
-      label-width="80px"
+      label-width="96px"
       :disabled="formLoading"
     >
       <el-form-item label="内容" prop="text">
@@ -108,6 +111,11 @@ function handleClose() {
       <el-form-item label="来源">
         <el-input v-model="form.source" placeholder="可选，例如：运营整理 / 培训资料 / 手工录入" />
       </el-form-item>
+
+      <el-form-item label="全量重建">
+        <el-switch v-model="form.replace_all" />
+        <span class="option-tip">开启后会清空现有文档库，再仅保留本次导入内容。</span>
+      </el-form-item>
     </el-form>
 
     <template #footer>
@@ -118,3 +126,11 @@ function handleClose() {
     </template>
   </el-dialog>
 </template>
+
+<style scoped lang="scss">
+.option-tip {
+  margin-left: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+</style>

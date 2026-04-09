@@ -55,6 +55,25 @@ _PROVIDER_DEFAULTS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def _normalize_base_url(base_url: str, default_base_url: str) -> str:
+    value = str(base_url or default_base_url or "").strip()
+    if not value:
+        return default_base_url.rstrip("/")
+
+    # Some legacy config values may already contain the completions endpoint.
+    if "/chat/completions" in value:
+        value = value.split("/chat/completions", 1)[0]
+
+    # Guard against malformed duplicated absolute URLs.
+    http_index = value.find("https://", 8)
+    if http_index == -1:
+        http_index = value.find("http://", 7)
+    if http_index != -1:
+        value = value[:http_index]
+
+    return value.rstrip("/")
+
+
 class OpenAICompatibleLLM(LLM):
     model_config = {"arbitrary_types_allowed": True}
 
@@ -63,7 +82,7 @@ class OpenAICompatibleLLM(LLM):
     api_key: str = ""
     base_url: str = ""
     temperature: float = 0.3
-    max_tokens: int = 2048
+    max_tokens: int = 8192
     chat_url: str = ""
 
     def __init__(self, **kwargs):
@@ -77,9 +96,12 @@ class OpenAICompatibleLLM(LLM):
 
         config["provider"] = provider
         config["model"] = config.get("model") or provider_defaults["default_model"]
-        config["base_url"] = config.get("base_url") or provider_defaults["default_base_url"]
+        config["base_url"] = _normalize_base_url(
+            str(config.get("base_url") or provider_defaults["default_base_url"]),
+            provider_defaults["default_base_url"],
+        )
         config["temperature"] = config.get("temperature", 0.3)
-        config["max_tokens"] = config.get("max_tokens", 2048)
+        config["max_tokens"] = config.get("max_tokens", 8192)
         config["api_key"] = config.get("api_key") or ""
 
         super().__init__(**config)
@@ -87,7 +109,7 @@ class OpenAICompatibleLLM(LLM):
         self.provider = config["provider"]
         self.model = config["model"]
         self.api_key = config["api_key"]
-        self.base_url = str(config["base_url"]).rstrip("/")
+        self.base_url = _normalize_base_url(config["base_url"], provider_defaults["default_base_url"])
         self.temperature = float(config["temperature"])
         self.max_tokens = int(config["max_tokens"])
         self.chat_url = f"{self.base_url}/chat/completions"

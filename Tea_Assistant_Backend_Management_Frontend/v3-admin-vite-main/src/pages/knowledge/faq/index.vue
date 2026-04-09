@@ -1,8 +1,8 @@
-﻿<script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue"
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { ElMessage } from "element-plus"
-import { deleteFaqApi, getFaqListApi } from "@@/apis/knowledge"
-import type { Faq, FaqListParams } from "@@/apis/knowledge/types"
+import { deleteFaqApi, exportFaqApi, getFaqListApi, getKnowledgeStatusApi } from "@@/apis/knowledge"
+import type { Faq, FaqListParams, KnowledgeBuildTask, KnowledgeStatus } from "@@/apis/knowledge/types"
 import { formatDateTime } from "@@/utils/datetime"
 import FaqDialog from "./components/FaqDialog.vue"
 import FaqSearch from "./components/FaqSearch.vue"
@@ -17,21 +17,57 @@ const loading = ref(false)
 const dialogVisible = ref(false)
 const uploadVisible = ref(false)
 const confirmVisible = ref(false)
+const deleteSubmitting = ref(false)
 const dialogType = ref<"create" | "edit">("create")
 const editId = ref<string>()
 const editRow = ref<Faq | null>(null)
 const tableData = ref<Faq[]>([])
 const total = ref(0)
 const pendingDeleteFaq = ref<Faq | null>(null)
+const buildStatus = ref<KnowledgeStatus | null>(null)
+const buildPollingTimer = ref<number | null>(null)
 
 const searchForm = reactive<FaqListParams>({
   page: 1,
   page_size: 10
 })
 
+const latestFaqBuild = computed<KnowledgeBuildTask | null>(() => buildStatus.value?.recent_builds?.faq?.[0] ?? null)
+const isFaqBuildRunning = computed(() => ["queued", "building", "activating"].includes(latestFaqBuild.value?.status ?? ""))
+const tableBusy = computed(() => loading.value || deleteSubmitting.value || isFaqBuildRunning.value)
+
 const deleteConfirmMessage = computed(() => {
   if (!pendingDeleteFaq.value) return "确认删除这条 FAQ 吗？"
   return `确认删除 FAQ“${pendingDeleteFaq.value.question}”吗？删除后不可恢复。`
+})
+
+const faqBuildAlertType = computed(() => {
+  if (!latestFaqBuild.value) return "info"
+  return latestFaqBuild.value.status === "failed" ? "error" : latestFaqBuild.value.status === "completed" ? "success" : "warning"
+})
+
+const faqBuildAlertTitle = computed(() => {
+  const task = latestFaqBuild.value
+  if (!task) return "当前暂无 FAQ 构建任务"
+  if (task.status === "failed") return "FAQ 构建失败"
+  if (task.status === "completed") return "FAQ 构建已完成"
+  return "FAQ 构建进行中"
+})
+
+const faqBuildDescription = computed(() => {
+  const task = latestFaqBuild.value
+  if (!task) {
+    return `当前 FAQ 数量 ${buildStatus.value?.faq_count ?? total.value}，活动版本 ${buildStatus.value?.faq_active_version ?? "-"}`
+  }
+
+  const activeVersion = buildStatus.value?.faq_active_version ?? "-"
+  if (task.status === "failed") {
+    return `${task.operation} 失败：${task.error || "未知错误"}`
+  }
+  if (task.status === "completed") {
+    return `最近任务 ${task.operation} 已完成，活动版本 ${activeVersion}，FAQ 数量 ${buildStatus.value?.faq_count ?? total.value}`
+  }
+  return `正在执行 ${task.operation}，任务 ID ${task.task_id.slice(0, 8)}，活动版本 ${activeVersion}`
 })
 
 function getSourceMeta(source?: string) {
@@ -45,6 +81,16 @@ function getSourceMeta(source?: string) {
     type: "info" as const,
     detail: source
   }
+}
+
+function downloadJson(filename: string, payload: unknown) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
 }
 
 async function fetchData() {
@@ -62,16 +108,52 @@ async function fetchData() {
   }
 }
 
+async function fetchBuildStatus() {
+  try {
+    const res = await getKnowledgeStatusApi()
+    buildStatus.value = res.data
+  } catch (error) {
+    console.warn("Get FAQ build status failed", error)
+  }
+}
+
+function stopBuildPolling() {
+  if (buildPollingTimer.value !== null) {
+    window.clearInterval(buildPollingTimer.value)
+    buildPollingTimer.value = null
+  }
+}
+
+function startBuildPolling() {
+  if (buildPollingTimer.value !== null) return
+  buildPollingTimer.value = window.setInterval(async () => {
+    await fetchBuildStatus()
+    if (!isFaqBuildRunning.value) {
+      stopBuildPolling()
+      await fetchData()
+    }
+  }, 3000)
+}
+
+async function refreshPageState() {
+  await Promise.all([fetchData(), fetchBuildStatus()])
+  if (isFaqBuildRunning.value) {
+    startBuildPolling()
+  } else {
+    stopBuildPolling()
+  }
+}
+
 function handleSearch(params: FaqListParams) {
   searchForm.page = params.page ?? 1
   searchForm.page_size = params.page_size ?? searchForm.page_size ?? 10
-  fetchData()
+  refreshPageState()
 }
 
 function handleReset() {
   searchForm.page = 1
   searchForm.page_size = 10
-  fetchData()
+  refreshPageState()
 }
 
 function handleCreate() {
@@ -83,6 +165,16 @@ function handleCreate() {
 
 function handleUpload() {
   uploadVisible.value = true
+}
+
+async function handleExport() {
+  try {
+    const res = await exportFaqApi()
+    downloadJson(`faq_export_${Date.now()}.json`, res.data)
+    ElMessage.success(`已导出 ${res.data.total_count} 条 FAQ`)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "导出失败")
+  }
 }
 
 function handleEdit(row: Faq) {
@@ -98,47 +190,61 @@ function handleDelete(row: Faq) {
 }
 
 async function handleConfirmDelete() {
-  if (!pendingDeleteFaq.value) return
+  if (!pendingDeleteFaq.value || deleteSubmitting.value) return
+  deleteSubmitting.value = true
   try {
     await deleteFaqApi(pendingDeleteFaq.value.id)
     ElMessage.success("删除成功")
     if (tableData.value.length === 1 && (searchForm.page ?? 1) > 1) {
       searchForm.page = (searchForm.page ?? 1) - 1
     }
-    await fetchData()
+    await refreshPageState()
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "删除失败")
+    const message = error instanceof Error ? error.message : "删除失败"
+    if (message.includes("vector store build already in progress")) {
+      ElMessage.warning("后台仍在处理上一次 FAQ 构建任务，请稍候刷新列表查看结果")
+    } else if (message.includes("timeout") || message.includes("Timeout")) {
+      ElMessage.warning("后台仍在处理 FAQ 删除任务，已延长等待时间；如仍未完成，请稍后刷新列表确认结果")
+    } else {
+      ElMessage.error(message)
+    }
   } finally {
+    deleteSubmitting.value = false
     confirmVisible.value = false
     pendingDeleteFaq.value = null
   }
 }
 
 function handleCancelDelete() {
+  if (deleteSubmitting.value) return
   confirmVisible.value = false
   pendingDeleteFaq.value = null
 }
 
 function handlePageChange(page: number) {
   searchForm.page = page
-  fetchData()
+  refreshPageState()
 }
 
 function handleSizeChange(pageSize: number) {
   searchForm.page = 1
   searchForm.page_size = pageSize
-  fetchData()
+  refreshPageState()
 }
 
-function handleDialogSuccess() {
+async function handleDialogSuccess() {
   dialogVisible.value = false
   uploadVisible.value = false
   searchForm.page = 1
-  fetchData()
+  await refreshPageState()
 }
 
-onMounted(() => {
-  fetchData()
+onMounted(async () => {
+  await refreshPageState()
+})
+
+onUnmounted(() => {
+  stopBuildPolling()
 })
 </script>
 
@@ -148,19 +254,29 @@ onMounted(() => {
       <FaqSearch :form="searchForm" @search="handleSearch" @reset="handleReset" />
     </el-card>
 
+    <el-alert
+      class="build-alert"
+      :title="faqBuildAlertTitle"
+      :description="faqBuildDescription"
+      :type="faqBuildAlertType"
+      :closable="false"
+      show-icon
+    />
+
     <el-card shadow="never" class="table-card">
       <template #header>
         <div class="card-header">
           <div>
             <div class="card-title">FAQ 知识库</div>
-            <div class="card-subtitle">新增 FAQ、日志导入 FAQ 和 JSON 导入内容都会按创建时间倒序展示。</div>
+            <div class="card-subtitle">支持增量导入、全量覆盖重建、JSON 导出和单条 FAQ 删除。</div>
           </div>
           <div class="header-actions">
-            <el-button type="success" @click="handleUpload">
+            <el-button :disabled="tableBusy" @click="handleExport">导出数据</el-button>
+            <el-button type="success" :disabled="tableBusy" @click="handleUpload">
               <el-icon><Upload /></el-icon>
               JSON 导入
             </el-button>
-            <el-button type="primary" @click="handleCreate">
+            <el-button type="primary" :disabled="tableBusy" @click="handleCreate">
               <el-icon><Plus /></el-icon>
               新增 FAQ
             </el-button>
@@ -168,7 +284,7 @@ onMounted(() => {
         </div>
       </template>
 
-      <el-table v-loading="loading" :data="tableData" border style="width: 100%">
+      <el-table v-loading="tableBusy" :data="tableData" border style="width: 100%">
         <el-table-column prop="id" label="ID" width="120">
           <template #default="{ row }">
             {{ row.id.length > 8 ? `${row.id.slice(0, 4)}...${row.id.slice(-4)}` : row.id }}
@@ -192,8 +308,8 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link @click="handleEdit(row)">编辑</el-button>
-            <el-button type="danger" link @click="handleDelete(row)">删除</el-button>
+            <el-button type="primary" link :disabled="tableBusy" @click="handleEdit(row)">编辑</el-button>
+            <el-button type="danger" link :disabled="tableBusy" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -218,8 +334,9 @@ onMounted(() => {
       v-model:visible="confirmVisible"
       title="确认删除"
       :message="deleteConfirmMessage"
-      confirm-text="确认删除"
-      cancel-text="取消"
+      :pending="deleteSubmitting"
+      :confirm-text="deleteSubmitting ? '删除中...' : '确认删除'"
+      :cancel-text="deleteSubmitting ? '处理中' : '取消'"
       @confirm="handleConfirmDelete"
       @cancel="handleCancelDelete"
     />
@@ -229,6 +346,10 @@ onMounted(() => {
 <style scoped lang="scss">
 .app-container {
   padding: 20px;
+}
+
+.build-alert {
+  margin-top: 20px;
 }
 
 .table-card {
@@ -257,6 +378,7 @@ onMounted(() => {
 .header-actions {
   display: flex;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .pagination-container {
@@ -273,7 +395,6 @@ onMounted(() => {
 
   .header-actions {
     width: 100%;
-    flex-wrap: wrap;
   }
 }
 </style>

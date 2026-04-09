@@ -9,6 +9,7 @@ interface Props {
   confirmText?: string
   cancelText?: string
   showCancel?: boolean
+  pending?: boolean
 }
 
 interface Emits {
@@ -23,7 +24,8 @@ const props = withDefaults(defineProps<Props>(), {
   type: "warning",
   confirmText: "确定",
   cancelText: "取消",
-  showCancel: true
+  showCancel: true,
+  pending: false
 })
 
 const emit = defineEmits<Emits>()
@@ -39,11 +41,13 @@ watch(dialogVisible, (val) => {
 })
 
 function handleConfirm() {
+  if (props.pending) return
   emit("confirm")
   dialogVisible.value = false
 }
 
 function handleCancel() {
+  if (props.pending) return
   emit("cancel")
   dialogVisible.value = false
 }
@@ -60,10 +64,10 @@ function handleCancel() {
           <p>{{ message }}</p>
         </div>
         <div class="confirm-footer">
-          <button v-if="showCancel" class="btn-cancel" @click="handleCancel">
+          <button v-if="showCancel" class="btn-cancel" :disabled="pending" @click="handleCancel">
             {{ cancelText }}
           </button>
-          <button class="btn-confirm" :class="type" @click="handleConfirm">
+          <button class="btn-confirm" :class="type" :disabled="pending" @click="handleConfirm">
             {{ confirmText }}
           </button>
         </div>
@@ -136,6 +140,12 @@ function handleCancel() {
   background: #f5f7fa;
   border-color: #c6e2ff;
   color: #409eff;
+}
+
+.btn-cancel:disabled,
+.btn-confirm:disabled {
+  cursor: not-allowed;
+  opacity: 0.68;
 }
 
 .btn-confirm {

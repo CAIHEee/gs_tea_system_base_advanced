@@ -150,6 +150,7 @@ class VectorDatabase:
         self.embedding_model = embedding_model or EmbeddingManager.get_embedding_model()
         self.version_manager = VectorStoreVersionManager(self.persist_directory)
         self.vectorstore: Optional[Chroma] = None
+        self._loaded_active_version: Optional[str] = None
         self._load_vectorstore()
 
     def _create_vectorstore(self, directory: str) -> Chroma:
@@ -164,6 +165,7 @@ class VectorDatabase:
         active_path = self.version_manager.get_active_path(create_if_missing=True)
         logger.info("Loading vector store collection=%s path=%s", self.collection_name, active_path)
         self.vectorstore = self._create_vectorstore(active_path)
+        self._loaded_active_version = self.version_manager.get_active_version()
         logger.info(
             "Loaded vector store collection=%s active_version=%s count=%s",
             self.collection_name,
@@ -173,6 +175,17 @@ class VectorDatabase:
 
     def refresh(self) -> None:
         self._load_vectorstore()
+
+    def ensure_current_version(self) -> None:
+        current_active_version = self.version_manager.get_active_version()
+        if current_active_version != self._loaded_active_version:
+            logger.info(
+                "Detected vector store version change collection=%s from=%s to=%s; refreshing local cache",
+                self.collection_name,
+                self._loaded_active_version,
+                current_active_version,
+            )
+            self.refresh()
 
     def create_staging_version(self, prefix: str = "build") -> tuple[str, str]:
         version_name = self.version_manager.create_version_name(prefix)
@@ -369,6 +382,8 @@ class VectorDatabaseManager:
         with cls._lock:
             if cls._faq_db is None:
                 cls._faq_db = FAQVectorDatabase()
+            else:
+                cls._faq_db.ensure_current_version()
             return cls._faq_db
 
     @classmethod
@@ -376,6 +391,8 @@ class VectorDatabaseManager:
         with cls._lock:
             if cls._doc_db is None:
                 cls._doc_db = DocumentVectorDatabase()
+            else:
+                cls._doc_db.ensure_current_version()
             return cls._doc_db
 
     @classmethod

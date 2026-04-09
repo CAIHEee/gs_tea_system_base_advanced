@@ -5,6 +5,7 @@ Server bootstrap helpers for the RAG service.
 import argparse
 import os
 import sys
+from datetime import datetime
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
@@ -16,6 +17,7 @@ from main.config import ServerConfig
 
 
 def _common_uvicorn_kwargs() -> dict:
+    log_level = (ServerConfig.LOG_LEVEL or "info").strip().lower()
     return {
         "host": ServerConfig.HOST,
         "port": ServerConfig.PORT,
@@ -23,6 +25,7 @@ def _common_uvicorn_kwargs() -> dict:
         "access_log": ServerConfig.ACCESS_LOG,
         "limit_concurrency": ServerConfig.LIMIT_CONCURRENCY,
         "timeout_keep_alive": ServerConfig.TIMEOUT_KEEP_ALIVE,
+        "log_level": log_level,
     }
 
 
@@ -30,7 +33,6 @@ def start_development():
     uvicorn.run(
         "main.main:app",
         reload=True,
-        log_level="debug",
         **_common_uvicorn_kwargs(),
     )
 
@@ -39,7 +41,6 @@ def start_production():
     uvicorn.run(
         "main.main:app",
         reload=False,
-        log_level=ServerConfig.LOG_LEVEL,
         **_common_uvicorn_kwargs(),
     )
 
@@ -48,7 +49,6 @@ def start_single():
     uvicorn.run(
         "main.main:app",
         reload=False,
-        log_level="debug",
         **_common_uvicorn_kwargs(),
     )
 
@@ -74,6 +74,10 @@ def main():
         ServerConfig.WORKERS = args.workers
 
     ServerConfig.print_config()
+    print(
+        f"[advanced_rag] 启动命令时间: {datetime.now().isoformat()} "
+        f"host={ServerConfig.HOST} port={ServerConfig.PORT} workers={ServerConfig.WORKERS}"
+    )
 
     if args.dev:
         start_development()

@@ -31,6 +31,7 @@ class FAQItem(BaseModel):
 class FAQImportRequest(BaseModel):
     faqs: List[FAQItem] = Field(..., min_length=1)
     description: Optional[str] = Field(default=None, max_length=500)
+    replace_all: bool = Field(default=False)
 
 
 class FAQUpdateRequest(BaseModel):
@@ -45,6 +46,7 @@ class TextDocumentImportRequest(BaseModel):
     title: Optional[str] = Field(default=None, max_length=200)
     source: Optional[str] = Field(default=None, max_length=200)
     description: Optional[str] = Field(default=None, max_length=500)
+    replace_all: bool = Field(default=False)
 
 
 class RebuildRequest(BaseModel):
@@ -137,6 +139,23 @@ def _serialize_document_records(records: List[Dict[str, Any]]) -> List[Dict[str,
     return sorted(items, key=lambda item: item.get("created_at") or "", reverse=True)
 
 
+def _serialize_document_export_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for record in records:
+        document: Document = record["document"]
+        metadata = dict(document.metadata or {})
+        items.append(
+            {
+                "id": record["id"],
+                "content": document.page_content,
+                "metadata": metadata,
+                "source": metadata.get("original_filename") or metadata.get("source", "unknown"),
+                "created_at": metadata.get("created_at", ""),
+            }
+        )
+    return sorted(items, key=lambda item: item.get("created_at") or "", reverse=True)
+
+
 def _paginate_items(items: List[Dict[str, Any]], page: int, page_size: int) -> Dict[str, Any]:
     total = len(items)
     start = (page - 1) * page_size
@@ -156,6 +175,14 @@ def _get_faq_db() -> FAQVectorDatabase:
 
 def _get_doc_db() -> DocumentVectorDatabase:
     return VectorDatabaseManager.get_doc_db()
+
+
+def _get_fresh_faq_db() -> FAQVectorDatabase:
+    return FAQVectorDatabase()
+
+
+def _get_fresh_doc_db() -> DocumentVectorDatabase:
+    return DocumentVectorDatabase()
 
 
 def _execute_versioned_build(
@@ -191,6 +218,7 @@ def _submit_and_wait(
     description: Optional[str],
     build_callable,
     timeout: float,
+    request_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     try:
         task = vector_build_service.submit_build(
@@ -198,6 +226,7 @@ def _submit_and_wait(
             operation=operation,
             description=description,
             build_callable=build_callable,
+            request_key=request_key,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -215,6 +244,9 @@ def _submit_and_wait(
 
     result = dict(finished_task.get("result") or {})
     result["task_id"] = finished_task["task_id"]
+    result["reused"] = bool(task.get("reused"))
+    if task.get("reused_reason"):
+        result["reused_reason"] = task["reused_reason"]
     return result
 
 
@@ -301,8 +333,8 @@ def _build_text_documents(text: str, metadata: Optional[Dict[str, Any]]) -> List
 
 @router.get("/status")
 def get_knowledge_status() -> Dict[str, Any]:
-    faq_db = _get_faq_db()
-    doc_db = _get_doc_db()
+    faq_db = _get_fresh_faq_db()
+    doc_db = _get_fresh_doc_db()
     return {
         "faq_count": faq_db.get_count(),
         "doc_count": doc_db.get_count(),
@@ -336,8 +368,19 @@ def get_faq_list(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> Dict[str, Any]:
-    items = _serialize_faq_records(_get_faq_db().snapshot_records())
+    items = _serialize_faq_records(_get_fresh_faq_db().snapshot_records())
     return _paginate_items(items, page, page_size)
+
+
+@router.get("/faq/export")
+def export_faq() -> Dict[str, Any]:
+    records = _get_fresh_faq_db().snapshot_records()
+    return {
+        "type": "faq",
+        "exported_at": _now_iso(),
+        "total_count": len(records),
+        "items": _serialize_faq_records(records),
+    }
 
 
 @router.post("/faq")
@@ -346,8 +389,10 @@ def import_faq(request: FAQImportRequest) -> Dict[str, Any]:
     if not faq_items:
         raise _bad_request("FAQ data cannot be empty")
 
+    existing_records = [] if request.replace_all else _get_fresh_faq_db().snapshot_records()
+
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = _get_faq_db().snapshot_records()
+        records = list(existing_records)
         added = 0
         for index, item in enumerate(faq_items):
             question = item["question"].strip()
@@ -373,13 +418,22 @@ def import_faq(request: FAQImportRequest) -> Dict[str, Any]:
 
 @router.put("/faq/{faq_id}")
 def update_faq(faq_id: str, request: FAQUpdateRequest) -> Dict[str, Any]:
-    existing_records = _get_faq_db().snapshot_records()
+    existing_records = _get_fresh_faq_db().snapshot_records()
     record = next((item for item in existing_records if item["id"] == faq_id), None)
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"FAQ not found: {faq_id}")
 
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = _get_faq_db().snapshot_records()
+        records = [
+            {
+                "id": item["id"],
+                "document": Document(
+                    page_content=item["document"].page_content,
+                    metadata=dict(item["document"].metadata or {}),
+                ),
+            }
+            for item in existing_records
+        ]
         updated = False
         for index, item in enumerate(records):
             if item["id"] != faq_id:
@@ -420,6 +474,7 @@ def update_faq(faq_id: str, request: FAQUpdateRequest) -> Dict[str, Any]:
 async def upload_faq_file(
     file: UploadFile = File(...),
     description: Optional[str] = Form(default=None),
+    replace_all: bool = Form(default=False),
 ) -> Dict[str, Any]:
     if not (file.filename or "").lower().endswith(".json"):
         raise _bad_request("Only JSON files are supported")
@@ -453,8 +508,10 @@ async def upload_faq_file(
     if not faq_items:
         raise _bad_request("No valid FAQ data found in file")
 
+    existing_records = [] if replace_all else _get_fresh_faq_db().snapshot_records()
+
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = _get_faq_db().snapshot_records()
+        records = list(existing_records)
         for index, item in enumerate(faq_items):
             records.append(_new_faq_record(item["question"], item["answer"], source="admin_backend_upload", index=index))
         result = _execute_versioned_build(knowledge_type="faq", operation="upload-faq", records=records)
@@ -478,11 +535,12 @@ async def upload_faq_file(
 
 @router.delete("/faq/{faq_id}")
 def delete_faq(faq_id: str) -> Dict[str, Any]:
-    if not any(item["id"] == faq_id for item in _get_faq_db().snapshot_records()):
+    existing_records = _get_fresh_faq_db().snapshot_records()
+    if not any(item["id"] == faq_id for item in existing_records):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"FAQ not found: {faq_id}")
 
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = [item for item in _get_faq_db().snapshot_records() if item["id"] != faq_id]
+        records = [item for item in existing_records if item["id"] != faq_id]
         result = _execute_versioned_build(knowledge_type="faq", operation="delete-faq", records=records)
         result.update({"success": True, "task_id": task_id})
         return result
@@ -493,16 +551,18 @@ def delete_faq(faq_id: str) -> Dict[str, Any]:
         description=f"Delete FAQ {faq_id}",
         build_callable=build_callable,
         timeout=180.0,
+        request_key=f"delete-faq:{faq_id}",
     )
 
 
 @router.delete("/documents/{document_id}")
 def delete_document(document_id: str) -> Dict[str, Any]:
-    if not any(item["id"] == document_id for item in _get_doc_db().snapshot_records()):
+    existing_records = _get_fresh_doc_db().snapshot_records()
+    if not any(item["id"] == document_id for item in existing_records):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Document not found: {document_id}")
 
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = [item for item in _get_doc_db().snapshot_records() if item["id"] != document_id]
+        records = [item for item in existing_records if item["id"] != document_id]
         result = _execute_versioned_build(knowledge_type="document", operation="delete-document", records=records)
         result.update({"success": True, "task_id": task_id})
         return result
@@ -513,6 +573,7 @@ def delete_document(document_id: str) -> Dict[str, Any]:
         description=f"Delete document {document_id}",
         build_callable=build_callable,
         timeout=300.0,
+        request_key=f"delete-document:{document_id}",
     )
 
 
@@ -521,14 +582,26 @@ def get_document_list(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> Dict[str, Any]:
-    items = _serialize_document_records(_get_doc_db().snapshot_records())
+    items = _serialize_document_records(_get_fresh_doc_db().snapshot_records())
     return _paginate_items(items, page, page_size)
+
+
+@router.get("/documents/export")
+def export_documents() -> Dict[str, Any]:
+    records = _get_fresh_doc_db().snapshot_records()
+    return {
+        "type": "document",
+        "exported_at": _now_iso(),
+        "total_count": len(records),
+        "items": _serialize_document_export_records(records),
+    }
 
 
 @router.post("/documents/upload")
 async def upload_document(
     file: UploadFile = File(...),
     description: Optional[str] = Form(default=None),
+    replace_all: bool = Form(default=False),
 ) -> Dict[str, Any]:
     allowed_extensions = {".txt", ".md", ".pdf", ".docx"}
     file_ext = os.path.splitext(file.filename or "")[1].lower()
@@ -548,8 +621,10 @@ async def upload_document(
     if not documents:
         raise _bad_request("Document import failed")
 
+    existing_records = [] if replace_all else _get_fresh_doc_db().snapshot_records()
+
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = _get_doc_db().snapshot_records()
+        records = list(existing_records)
         new_records = _new_document_records(documents)
         records.extend(new_records)
         result = _execute_versioned_build(knowledge_type="document", operation="upload-document", records=records)
@@ -577,6 +652,7 @@ async def upload_document(
 async def batch_upload_documents(
     files: List[UploadFile] = File(...),
     description: Optional[str] = Form(default=None),
+    replace_all: bool = Form(default=False),
 ) -> Dict[str, Any]:
     allowed_extensions = {".txt", ".md", ".pdf", ".docx"}
     temp_files: List[str] = []
@@ -607,8 +683,10 @@ async def batch_upload_documents(
             if os.path.exists(temp_file):
                 os.remove(temp_file)
 
+    existing_records = [] if replace_all else _get_fresh_doc_db().snapshot_records()
+
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = _get_doc_db().snapshot_records()
+        records = list(existing_records)
         new_records = _new_document_records(all_documents)
         records.extend(new_records)
         result = _execute_versioned_build(knowledge_type="document", operation="batch-upload-document", records=records)
@@ -646,8 +724,10 @@ def import_text_document(request: TextDocumentImportRequest) -> Dict[str, Any]:
     if not documents:
         raise _bad_request("Text import failed")
 
+    existing_records = [] if request.replace_all else _get_fresh_doc_db().snapshot_records()
+
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = _get_doc_db().snapshot_records()
+        records = list(existing_records)
         new_records = _new_document_records(documents)
         records.extend(new_records)
         result = _execute_versioned_build(knowledge_type="document", operation="import-text-document", records=records)
@@ -670,16 +750,60 @@ def import_text_document(request: TextDocumentImportRequest) -> Dict[str, Any]:
     )
 
 
+@router.delete("/documents/source/{source}")
+def delete_documents_by_source(source: str) -> Dict[str, Any]:
+    existing_records = _get_fresh_doc_db().snapshot_records()
+    matched_records = [
+        item for item in existing_records
+        if (item["document"].metadata or {}).get("original_filename", (item["document"].metadata or {}).get("source")) == source
+        or (item["document"].metadata or {}).get("source") == source
+    ]
+    if not matched_records:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Document source not found: {source}")
+
+    def build_callable(task_id: str) -> Dict[str, Any]:
+        records = [
+            item for item in existing_records
+            if (
+                (item["document"].metadata or {}).get("original_filename", (item["document"].metadata or {}).get("source")) != source
+                and (item["document"].metadata or {}).get("source") != source
+            )
+        ]
+        result = _execute_versioned_build(knowledge_type="document", operation="delete-document-source", records=records)
+        result.update({"success": True, "deleted_count": len(matched_records), "source": source, "task_id": task_id})
+        return result
+
+    return _submit_and_wait(
+        knowledge_type="document",
+        operation="delete-document-source",
+        description=f"Delete document source {source}",
+        build_callable=build_callable,
+        timeout=300.0,
+        request_key=f"delete-document-source:{source}",
+    )
+
+
+@router.delete("/documents/by-source")
+def delete_documents_by_source_query(
+    source: str = Query(..., min_length=1),
+) -> Dict[str, Any]:
+    return delete_documents_by_source(source)
+
+
 @router.post("/rebuild")
 def rebuild_knowledge(request: RebuildRequest) -> Dict[str, Any]:
     knowledge_type = request.type
+    existing_records = (
+        _get_fresh_faq_db().snapshot_records()
+        if knowledge_type == "faq"
+        else _get_fresh_doc_db().snapshot_records()
+    )
 
     def build_callable(task_id: str) -> Dict[str, Any]:
-        records = _get_faq_db().snapshot_records() if knowledge_type == "faq" else _get_doc_db().snapshot_records()
         result = _execute_versioned_build(
             knowledge_type=knowledge_type,
             operation=f"rebuild-{knowledge_type}",
-            records=records,
+            records=list(existing_records),
         )
         result.update(
             {
@@ -696,6 +820,7 @@ def rebuild_knowledge(request: RebuildRequest) -> Dict[str, Any]:
         description=f"Rebuild {knowledge_type} vector store",
         build_callable=build_callable,
         timeout=timeout,
+        request_key=f"rebuild:{knowledge_type}",
     )
 
     if knowledge_type == "document":

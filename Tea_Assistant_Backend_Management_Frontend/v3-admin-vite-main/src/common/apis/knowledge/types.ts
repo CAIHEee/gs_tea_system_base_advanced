@@ -1,4 +1,4 @@
-import type { ApiResponseData, PaginatedApiResponseData } from "@/types/api"
+﻿import type { ApiResponseData, PaginatedApiResponseData } from "@/types/api"
 
 export interface Faq {
   id: string
@@ -23,6 +23,7 @@ export interface FaqImportItem {
 export interface FaqImportParams {
   faqs: FaqImportItem[]
   description?: string
+  replace_all?: boolean
 }
 
 export interface FaqUpdateParams {
@@ -62,9 +63,35 @@ export interface KnowledgeStatus {
   doc_count: number
   last_faq_update: string | null
   last_doc_update: string | null
+  faq_active_version?: string | null
+  document_active_version?: string | null
+  recent_builds?: {
+    faq?: KnowledgeBuildTask[]
+    document?: KnowledgeBuildTask[]
+  }
 }
 
 export type KnowledgeStatusResponseData = ApiResponseData<KnowledgeStatus>
+
+export interface KnowledgeBuildTask {
+  task_id: string
+  knowledge_type: "faq" | "document"
+  operation: string
+  description?: string | null
+  status: "queued" | "building" | "activating" | "completed" | "failed"
+  created_at: string
+  started_at?: string | null
+  completed_at?: string | null
+  error?: string | null
+  reused?: boolean
+  reused_reason?: string
+}
+
+export interface KnowledgeBuildListResponse {
+  items: KnowledgeBuildTask[]
+}
+
+export type KnowledgeBuildListResponseData = ApiResponseData<KnowledgeBuildListResponse>
 
 export interface Document {
   id: string
@@ -85,6 +112,7 @@ export interface DocumentTextParams {
   title?: string
   source?: string
   description?: string
+  replace_all?: boolean
 }
 
 export interface Version {
@@ -117,3 +145,22 @@ export interface RebuildResponse {
 }
 
 export type RebuildResponseData = ApiResponseData<RebuildResponse>
+
+export interface KnowledgeExportItem {
+  id: string
+  source?: string | null
+  created_at?: string | null
+  question?: string | null
+  answer?: string | null
+  content?: string | null
+  metadata?: Record<string, unknown> | null
+}
+
+export interface KnowledgeExportResponse {
+  type: "faq" | "document"
+  exported_at: string
+  total_count: number
+  items: KnowledgeExportItem[]
+}
+
+export type KnowledgeExportResponseData = ApiResponseData<KnowledgeExportResponse>

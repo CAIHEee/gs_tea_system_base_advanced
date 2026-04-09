@@ -1,6 +1,7 @@
 ﻿import os
 import torch
 import hashlib
+import logging
 
 from main.env_loader import load_local_env
 from main.runtime_env import validate_runtime_environment
@@ -17,6 +18,9 @@ except ImportError:
     _sqlalchemy_available = False
 
 
+logger = logging.getLogger(__name__)
+
+
 def _build_database_url() -> str:
     explicit_url = os.getenv("DATABASE_URL")
     if explicit_url:
@@ -30,19 +34,63 @@ def _build_database_url() -> str:
     return f"mysql+pymysql://{mysql_user}:{mysql_password}@{mysql_host}:{mysql_port}/{mysql_database}"
 
 
-def _get_encryption_secret() -> str:
-    return os.getenv("ENCRYPTION_KEY") or os.getenv("ENCRYPTION_SECRET") or "tea_bot_secret_key_2024"
+def _get_encryption_secrets() -> list[str]:
+    candidates = [
+        os.getenv("ENCRYPTION_KEY"),
+        os.getenv("ENCRYPTION_SECRET"),
+        "tea_bot_secret_key_2024",
+        "tea-encryption-key-32-characters!!",
+    ]
+    ordered: list[str] = []
+    for item in candidates:
+        if item and item not in ordered:
+            ordered.append(item)
+    return ordered
 
 
-def _decrypt_key(encrypted_key: str) -> str:
+def _normalize_encrypted_key_bytes(encrypted_key: str | bytes) -> bytes:
+    if isinstance(encrypted_key, bytes):
+        return encrypted_key
+    return encrypted_key.encode("utf-8")
+
+
+def _is_plausible_api_key(provider: str, value: str) -> bool:
+    candidate = (value or "").strip()
+    if not candidate:
+        return False
+    if any(ch.isspace() for ch in candidate):
+        return False
+    if not candidate.isascii():
+        return False
+    if len(candidate) < 16:
+        return False
+
+    normalized_provider = (provider or "").strip().lower()
+    if normalized_provider == "tongyi":
+        return candidate.startswith("sk-")
+
+    return True
+
+
+def _decrypt_key(encrypted_key: str | bytes, provider: str) -> str:
     import base64
     import hashlib
 
-    secret = _get_encryption_secret()
-    key = hashlib.sha256(secret.encode()).digest()
-    encrypted = base64.b64decode(encrypted_key.encode("utf-8"))
-    decrypted = bytes(a ^ b for a, b in zip(encrypted, key[: len(encrypted)] * (len(encrypted) // len(key) + 1)))
-    return decrypted.decode("utf-8")
+    raw_bytes = _normalize_encrypted_key_bytes(encrypted_key)
+    encrypted = base64.b64decode(raw_bytes, validate=False)
+
+    for secret in _get_encryption_secrets():
+        key = hashlib.sha256(secret.encode()).digest()
+        decrypted = bytes(a ^ b for a, b in zip(encrypted, key[: len(encrypted)] * (len(encrypted) // len(key) + 1)))
+        for encoding in ("utf-8", "utf-8-sig", "gbk"):
+            try:
+                decoded = decrypted.decode(encoding).strip()
+            except UnicodeDecodeError:
+                continue
+            if _is_plausible_api_key(provider, decoded):
+                return decoded
+
+    raise ValueError(f"unable to decrypt valid api key for provider={provider}")
 
 
 def _get_api_key_from_db(provider: str) -> str:
@@ -68,10 +116,15 @@ def _get_api_key_from_db(provider: str) -> str:
             engine.dispose()
 
         if result:
-            return _decrypt_key(result[0])
+            encrypted_key = result[0]
+            if encrypted_key in (None, "", b""):
+                return ""
+            if isinstance(encrypted_key, str) and _is_plausible_api_key(provider, encrypted_key):
+                return encrypted_key.strip()
+            return _decrypt_key(encrypted_key, provider)
         return ""
     except Exception as exc:
-        print(f"从数据库获取 API 密钥失败: {exc}")
+        logger.warning("Failed to load API key from database provider=%s error=%s", provider, exc)
         return ""
 
 
@@ -82,7 +135,7 @@ validate_runtime_environment(
 )
 
 SILICONFLOW_API_KEY = _db_siliconflow_key if _db_siliconflow_key else os.getenv("SILICONFLOW_API_KEY", "")
-TONGYI_API_KEY = _db_tongyi_key if _db_tongyi_key else os.getenv("TONGYI_API_KEY", "")
+TONGYI_API_KEY = _db_tongyi_key if _db_tongyi_key else (os.getenv("TONGYI_API_KEY", "") or os.getenv("DASHSCOPE_API_KEY", ""))
 
 EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
 RERANKER_PROVIDER = os.getenv("RERANKER_PROVIDER", "local").strip().lower()
@@ -119,7 +172,7 @@ def _resolve_llm_runtime() -> tuple[str, dict]:
             "api_key": TONGYI_API_KEY,
             "base_url": None,
             "temperature": 0.3,
-            "max_tokens": 2048
+            "max_tokens": 8192
         }
 
     if SILICONFLOW_API_KEY:
@@ -128,7 +181,7 @@ def _resolve_llm_runtime() -> tuple[str, dict]:
             "api_key": SILICONFLOW_API_KEY,
             "base_url": SILICONFLOW_BASE_URL,
             "temperature": 0.3,
-            "max_tokens": 2048
+            "max_tokens": 8192
         }
 
     return "tongyi", {
@@ -136,7 +189,7 @@ def _resolve_llm_runtime() -> tuple[str, dict]:
         "api_key": "",
         "base_url": None,
         "temperature": 0.3,
-        "max_tokens": 2048
+        "max_tokens": 8192
     }
 
 
@@ -150,8 +203,8 @@ DOC_VECTORSTORE_PATH = os.path.join(BASE_DIR, "database", "RAG_vectorstore")
 VECTORSTORE_KEEP_VERSIONS = int(os.getenv("VECTORSTORE_KEEP_VERSIONS", "3"))
 LOG_DIR = os.path.join(BASE_DIR, "logs")
 
-CHUNK_SIZE = 512
-CHUNK_OVERLAP = 50
+CHUNK_SIZE = 300
+CHUNK_OVERLAP = 30
 
 VECTOR_K = 8
 FINAL_K = 5
@@ -187,7 +240,7 @@ def reload_api_keys():
     db_tongyi_key = _get_api_key_from_db("tongyi")
     db_siliconflow_key = _get_api_key_from_db("siliconflow")
 
-    TONGYI_API_KEY = db_tongyi_key if db_tongyi_key else os.getenv("TONGYI_API_KEY", "")
+    TONGYI_API_KEY = db_tongyi_key if db_tongyi_key else (os.getenv("TONGYI_API_KEY", "") or os.getenv("DASHSCOPE_API_KEY", ""))
     SILICONFLOW_API_KEY = db_siliconflow_key if db_siliconflow_key else os.getenv("SILICONFLOW_API_KEY", "")
 
     EMBEDDING_CONFIG["api_key"] = SILICONFLOW_API_KEY

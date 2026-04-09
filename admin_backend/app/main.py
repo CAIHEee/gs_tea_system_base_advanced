@@ -15,6 +15,7 @@ from app.api import api_config, auth, chat_sessions, internal_logs, knowledge, l
 from app.config import settings
 from app.database import init_db
 from app.monitoring_runtime import monitoring_runtime
+from app.redis_client import redis_runtime
 from app.utils.exceptions import AppException
 from app.utils.logger import logger, setup_logging
 
@@ -155,9 +156,26 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.on_event("startup")
 async def startup_event():
+    startup_at = datetime.now().isoformat()
     logger.info("Starting %s v%s", settings.APP_NAME, settings.APP_VERSION)
+    logger.info(
+        "Service startup timestamp startup_at=%s pid=%s host=%s port=%s",
+        startup_at,
+        os.getpid(),
+        os.getenv("ADMIN_HOST", "127.0.0.1"),
+        os.getenv("ADMIN_PORT", "8001"),
+    )
     init_db()
     logger.info("Database schema validation completed")
+
+    redis_health = redis_runtime.ping()
+    monitoring_runtime.update_dependency(
+        "redis",
+        status=redis_health["status"],
+        latency_ms=redis_health["latency_ms"],
+        error=redis_health["error"],
+    )
+    logger.info("Redis dependency status=%s", redis_health["status"])
 
     print("\n" + "=" * 60)
     print(f"  {settings.APP_NAME} v{settings.APP_VERSION}")
@@ -171,6 +189,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
+    redis_runtime.close()
     logger.info("Service shutdown")
 
 
@@ -190,17 +209,28 @@ def root():
 
 @app.get("/health", tags=["health"])
 def health_check():
+    redis_health = redis_runtime.ping()
+    monitoring_runtime.update_dependency(
+        "redis",
+        status=redis_health["status"],
+        latency_ms=redis_health["latency_ms"],
+        error=redis_health["error"],
+    )
     metrics = monitoring_runtime.snapshot()
+    service_status = "healthy"
+    if redis_health["enabled"] and redis_health["status"] not in {"ok", "disabled"}:
+        service_status = "degraded"
     return {
         "code": 200,
         "message": "ok",
         "data": {
-            "status": "healthy",
+            "status": service_status,
             "version": settings.APP_VERSION,
             "uptime_seconds": metrics["uptime_seconds"],
             "request_total": metrics["request_total"],
             "error_total": metrics["error_total"],
             "slow_request_total": metrics["slow_request_total"],
+            "dependencies": metrics["dependencies"],
         },
         "timestamp": datetime.now().isoformat(),
     }

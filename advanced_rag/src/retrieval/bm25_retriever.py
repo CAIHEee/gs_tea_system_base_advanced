@@ -141,6 +141,8 @@ class BM25Manager:
     _instance = None
     _faq_bm25: Optional[BM25Retriever] = None
     _doc_bm25: Optional[BM25Retriever] = None
+    _faq_active_version: Optional[str] = None
+    _doc_active_version: Optional[str] = None
     _lock = threading.Lock()
     
     def __new__(cls):
@@ -156,9 +158,18 @@ class BM25Manager:
             BM25Retriever: FAQ BM25 检索器实例
         """
         with cls._lock:
+            from src.storage.vector_db_impl import VectorDatabaseManager
+
+            faq_db = VectorDatabaseManager.get_faq_db()
+            active_version = faq_db.get_active_version()
             if cls._faq_bm25 is None:
                 cls._faq_bm25 = BM25Retriever()
                 cls._build_faq_index(cls._faq_bm25)
+                cls._faq_active_version = active_version
+            elif cls._faq_active_version != active_version:
+                cls._faq_bm25 = BM25Retriever()
+                cls._build_faq_index(cls._faq_bm25)
+                cls._faq_active_version = active_version
             return cls._faq_bm25
     
     @classmethod
@@ -169,9 +180,18 @@ class BM25Manager:
             BM25Retriever: 文档 BM25 检索器实例
         """
         with cls._lock:
+            from src.storage.vector_db_impl import VectorDatabaseManager
+
+            doc_db = VectorDatabaseManager.get_doc_db()
+            active_version = doc_db.get_active_version()
             if cls._doc_bm25 is None:
                 cls._doc_bm25 = BM25Retriever()
                 cls._build_doc_index(cls._doc_bm25)
+                cls._doc_active_version = active_version
+            elif cls._doc_active_version != active_version:
+                cls._doc_bm25 = BM25Retriever()
+                cls._build_doc_index(cls._doc_bm25)
+                cls._doc_active_version = active_version
             return cls._doc_bm25
     
     @classmethod
@@ -217,6 +237,8 @@ class BM25Manager:
             cls._instance = None
             cls._faq_bm25 = None
             cls._doc_bm25 = None
+            cls._faq_active_version = None
+            cls._doc_active_version = None
             logger.info("BM25 管理器已重置")
     
     @classmethod
@@ -225,6 +247,8 @@ class BM25Manager:
         with cls._lock:
             cls._faq_bm25 = BM25Retriever()
             cls._build_faq_index(cls._faq_bm25)
+            from src.storage.vector_db_impl import VectorDatabaseManager
+            cls._faq_active_version = VectorDatabaseManager.get_faq_db().get_active_version()
     
     @classmethod
     def rebuild_doc_index(cls):
@@ -232,6 +256,8 @@ class BM25Manager:
         with cls._lock:
             cls._doc_bm25 = BM25Retriever()
             cls._build_doc_index(cls._doc_bm25)
+            from src.storage.vector_db_impl import VectorDatabaseManager
+            cls._doc_active_version = VectorDatabaseManager.get_doc_db().get_active_version()
 
 
 def reciprocal_rank_fusion(

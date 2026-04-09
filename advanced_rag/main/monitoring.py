@@ -1,4 +1,4 @@
-"""
+﻿"""
 监控告警模块
 
 实现企业级监控告警功能：
@@ -165,6 +165,7 @@ class SystemMonitor:
         self.collector = collector
         self._running = False
         self._thread = None
+        self._stop_event = threading.Event()
     
     def start(self, interval_seconds: int = 10):
         """启动监控"""
@@ -172,14 +173,16 @@ class SystemMonitor:
             return
         
         self._running = True
+        self._stop_event.clear()
         self._thread = threading.Thread(target=self._monitor_loop, args=(interval_seconds,), daemon=True)
         self._thread.start()
     
     def stop(self):
         """停止监控"""
         self._running = False
+        self._stop_event.set()
         if self._thread:
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=1)
     
     def _monitor_loop(self, interval: int):
         """监控循环"""
@@ -189,7 +192,8 @@ class SystemMonitor:
             except Exception as e:
                 print(f"系统监控错误: {e}")
             
-            time.sleep(interval)
+            if self._stop_event.wait(interval):
+                break
     
     def _collect_system_metrics(self):
         """收集系统指标"""
@@ -343,6 +347,8 @@ class MonitoringService:
         self.collector = MetricsCollector()
         self.system_monitor = SystemMonitor(self.collector)
         self.alert_manager = AlertManager(self.collector)
+        self._alert_thread: Optional[threading.Thread] = None
+        self._alert_stop_event = threading.Event()
         
         self._setup_default_rules()
         self._initialized = True
@@ -403,13 +409,30 @@ class MonitoringService:
     def start(self, system_monitor_interval: int = 10, alert_check_interval: int = 30):
         """启动监控服务"""
         self.system_monitor.start(system_monitor_interval)
-        
+        if self._alert_thread and self._alert_thread.is_alive():
+            return
+
+        self._alert_stop_event.clear()
+
         def alert_check_loop():
-            while True:
+            while not self._alert_stop_event.is_set():
                 self.alert_manager.check_alerts()
-                time.sleep(alert_check_interval)
-        
-        threading.Thread(target=alert_check_loop, daemon=True).start()
+                if self._alert_stop_event.wait(alert_check_interval):
+                    break
+
+        self._alert_thread = threading.Thread(
+            target=alert_check_loop,
+            daemon=True,
+            name="monitoring-alert-check",
+        )
+        self._alert_thread.start()
+
+    def stop(self):
+        """停止监控服务"""
+        self._alert_stop_event.set()
+        if self._alert_thread and self._alert_thread.is_alive():
+            self._alert_thread.join(timeout=1)
+        self.system_monitor.stop()
     
     def record_request(self, endpoint: str, method: str, status_code: int, 
                        duration_ms: float):

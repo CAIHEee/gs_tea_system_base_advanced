@@ -3,14 +3,17 @@ Request timeout and rate limit utilities.
 """
 
 import asyncio
+import math
 import os
 import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from functools import wraps
 from typing import Any, Callable, Dict, Optional
+
+from main.redis_client import redis_runtime
 
 
 class RateLimitStrategy(Enum):
@@ -38,6 +41,13 @@ def _env_int(name: str, default: int) -> int:
         return int(raw)
     except ValueError:
         return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _env_strategy(name: str, default: RateLimitStrategy) -> RateLimitStrategy:
@@ -70,10 +80,10 @@ class TimeoutConfig:
 
 
 DEFAULT_RATE_LIMIT_CONFIG = RateLimitConfig(
-    requests_per_second=_env_float("RATE_LIMIT_RPS", 10.0),
-    requests_per_minute=_env_int("RATE_LIMIT_RPM", 100),
-    requests_per_hour=_env_int("RATE_LIMIT_RPH", 1000),
-    burst_size=_env_int("RATE_LIMIT_BURST", 20),
+    requests_per_second=_env_float("RATE_LIMIT_RPS", 20.0),
+    requests_per_minute=_env_int("RATE_LIMIT_RPM", 600),
+    requests_per_hour=_env_int("RATE_LIMIT_RPH", 10000),
+    burst_size=_env_int("RATE_LIMIT_BURST", 40),
     strategy=_env_strategy("RATE_LIMIT_STRATEGY", RateLimitStrategy.TOKEN_BUCKET),
 )
 
@@ -87,10 +97,10 @@ DEFAULT_TIMEOUT_CONFIG = TimeoutConfig(
 )
 
 DEFAULT_IP_RATE_LIMIT_CONFIG = RateLimitConfig(
-    requests_per_second=_env_float("IP_RATE_LIMIT_RPS", 5.0),
-    requests_per_minute=_env_int("IP_RATE_LIMIT_RPM", 60),
-    requests_per_hour=_env_int("IP_RATE_LIMIT_RPH", 600),
-    burst_size=_env_int("IP_RATE_LIMIT_BURST", 10),
+    requests_per_second=_env_float("IP_RATE_LIMIT_RPS", 10.0),
+    requests_per_minute=_env_int("IP_RATE_LIMIT_RPM", 240),
+    requests_per_hour=_env_int("IP_RATE_LIMIT_RPH", 4000),
+    burst_size=_env_int("IP_RATE_LIMIT_BURST", 20),
     strategy=_env_strategy(
         "IP_RATE_LIMIT_STRATEGY",
         _env_strategy("RATE_LIMIT_STRATEGY", RateLimitStrategy.TOKEN_BUCKET),
@@ -98,10 +108,10 @@ DEFAULT_IP_RATE_LIMIT_CONFIG = RateLimitConfig(
 )
 
 DEFAULT_USER_RATE_LIMIT_CONFIG = RateLimitConfig(
-    requests_per_second=_env_float("USER_RATE_LIMIT_RPS", 10.0),
-    requests_per_minute=_env_int("USER_RATE_LIMIT_RPM", 100),
-    requests_per_hour=_env_int("USER_RATE_LIMIT_RPH", 1000),
-    burst_size=_env_int("USER_RATE_LIMIT_BURST", 20),
+    requests_per_second=_env_float("USER_RATE_LIMIT_RPS", 20.0),
+    requests_per_minute=_env_int("USER_RATE_LIMIT_RPM", 600),
+    requests_per_hour=_env_int("USER_RATE_LIMIT_RPH", 10000),
+    burst_size=_env_int("USER_RATE_LIMIT_BURST", 40),
     strategy=_env_strategy(
         "USER_RATE_LIMIT_STRATEGY",
         _env_strategy("RATE_LIMIT_STRATEGY", RateLimitStrategy.TOKEN_BUCKET),
@@ -128,13 +138,6 @@ class TokenBucket:
                 self.tokens -= tokens
                 return True
             return False
-
-    def get_wait_time(self, tokens: int = 1) -> float:
-        with self._lock:
-            if self.tokens >= tokens:
-                return 0.0
-            needed = tokens - self.tokens
-            return needed / self.rate if self.rate > 0 else 1.0
 
 
 class SlidingWindowCounter:
@@ -262,6 +265,74 @@ class RateLimiter:
             self._leaky_buckets.pop(key, None)
 
 
+class RedisRateLimiter:
+    def __init__(self, config: RateLimitConfig):
+        self.config = config
+
+    def _base_key(self, identifier: str, scope: str, window_seconds: int, bucket: int) -> str:
+        return f"{redis_runtime.key_prefix}:ratelimit:{scope}:{identifier}:{window_seconds}:{bucket}"
+
+    def _iter_windows(self) -> list[tuple[int, int]]:
+        return [
+            (1, max(1, int(math.ceil(self.config.requests_per_second)))),
+            (60, max(1, self.config.requests_per_minute)),
+            (3600, max(1, self.config.requests_per_hour)),
+        ]
+
+    def check(self, identifier: str, scope: str = "default") -> tuple[bool, Dict[str, Any]] | None:
+        client = redis_runtime.get_client()
+        if client is None:
+            return None
+
+        now = int(time.time())
+        remaining_values: list[int] = []
+        retry_after = 0
+
+        try:
+            for window_seconds, limit in self._iter_windows():
+                bucket = now // window_seconds
+                key = self._base_key(identifier, scope, window_seconds, bucket)
+                count = int(client.incr(key))
+                ttl = max(window_seconds + 1, redis_runtime.rate_limit_ttl, 2)
+                client.expire(key, ttl)
+
+                if count > limit:
+                    retry_after = max(retry_after, ((bucket + 1) * window_seconds) - now)
+                    return False, {
+                        "remaining": 0,
+                        "retry_after": max(1, retry_after),
+                        "backend": "redis",
+                    }
+
+                remaining_values.append(max(0, limit - count))
+
+            return True, {
+                "remaining": min(remaining_values) if remaining_values else 0,
+                "retry_after": None,
+                "backend": "redis",
+            }
+        except Exception:
+            return None
+
+    def reset(self, identifier: Optional[str] = None, scope: Optional[str] = None) -> bool:
+        client = redis_runtime.get_client()
+        if client is None:
+            return False
+
+        try:
+            if identifier is None:
+                pattern = f"{redis_runtime.key_prefix}:ratelimit:*"
+            else:
+                pattern = f"{redis_runtime.key_prefix}:ratelimit:{scope or '*'}:{identifier}:*"
+
+            keys = list(client.scan_iter(match=pattern))
+            if keys:
+                client.delete(*keys)
+            return True
+        except Exception:
+            return False
+
+
 class TimeoutHandler:
     def __init__(self, config: Optional[TimeoutConfig] = None):
         self.config = config or DEFAULT_TIMEOUT_CONFIG
@@ -321,9 +392,33 @@ class RequestController:
 
         self.rate_limiter = RateLimiter(rate_config or DEFAULT_RATE_LIMIT_CONFIG)
         self.timeout_handler = TimeoutHandler(timeout_config or DEFAULT_TIMEOUT_CONFIG)
-        self._ip_limiters: Dict[str, RateLimiter] = defaultdict(lambda: RateLimiter(DEFAULT_IP_RATE_LIMIT_CONFIG))
-        self._user_limiters: Dict[str, RateLimiter] = defaultdict(lambda: RateLimiter(DEFAULT_USER_RATE_LIMIT_CONFIG))
+        self._ip_rate_limiter = RateLimiter(DEFAULT_IP_RATE_LIMIT_CONFIG)
+        self._user_rate_limiter = RateLimiter(DEFAULT_USER_RATE_LIMIT_CONFIG)
+        self._redis_ip_rate_limiter = RedisRateLimiter(DEFAULT_IP_RATE_LIMIT_CONFIG)
+        self._redis_user_rate_limiter = RedisRateLimiter(DEFAULT_USER_RATE_LIMIT_CONFIG)
+        self.enabled = _env_bool("RATE_LIMIT_ENABLED", True)
         self._initialized = True
+
+    def _check_one(
+        self,
+        *,
+        identifier: str,
+        scope: str,
+        redis_limiter: RedisRateLimiter,
+        local_limiter: RateLimiter,
+    ) -> tuple[bool, Dict[str, Any]]:
+        redis_result = redis_limiter.check(identifier, scope)
+        if redis_result is not None:
+            allowed, info = redis_result
+            return allowed, info
+
+        allowed = local_limiter.is_allowed(identifier, scope)
+        info = {
+            "remaining": local_limiter.get_remaining(identifier, scope) if allowed else 0,
+            "retry_after": None if allowed else 1,
+            "backend": "memory",
+        }
+        return allowed, info
 
     def check_rate_limit(self, ip: Optional[str] = None, user_id: Optional[str] = None) -> tuple[bool, Dict[str, Any]]:
         info = {
@@ -331,25 +426,43 @@ class RequestController:
             "ip_remaining": None,
             "user_remaining": None,
             "retry_after": None,
+            "backend": "memory",
         }
 
+        if not self.enabled:
+            info["backend"] = "disabled"
+            return True, info
+
         if ip:
-            ip_limiter = self._ip_limiters[ip]
-            if not ip_limiter.is_allowed(ip, "ip"):
+            allowed, ip_info = self._check_one(
+                identifier=ip,
+                scope="ip",
+                redis_limiter=self._redis_ip_rate_limiter,
+                local_limiter=self._ip_rate_limiter,
+            )
+            info["backend"] = ip_info["backend"]
+            if not allowed:
                 info["allowed"] = False
                 info["ip_remaining"] = 0
-                info["retry_after"] = 1
+                info["retry_after"] = ip_info["retry_after"] or 1
                 return False, info
-            info["ip_remaining"] = ip_limiter.get_remaining(ip, "ip")
+            info["ip_remaining"] = ip_info["remaining"]
 
         if user_id:
-            user_limiter = self._user_limiters[user_id]
-            if not user_limiter.is_allowed(user_id, "user"):
+            allowed, user_info = self._check_one(
+                identifier=str(user_id),
+                scope="user",
+                redis_limiter=self._redis_user_rate_limiter,
+                local_limiter=self._user_rate_limiter,
+            )
+            if info["backend"] == "memory":
+                info["backend"] = user_info["backend"]
+            if not allowed:
                 info["allowed"] = False
                 info["user_remaining"] = 0
-                info["retry_after"] = 1
+                info["retry_after"] = user_info["retry_after"] or 1
                 return False, info
-            info["user_remaining"] = user_limiter.get_remaining(user_id, "user")
+            info["user_remaining"] = user_info["remaining"]
 
         return True, info
 
@@ -358,9 +471,11 @@ class RequestController:
 
     def reset_rate_limit(self, ip: Optional[str] = None, user_id: Optional[str] = None) -> None:
         if ip:
-            self._ip_limiters[ip].reset(ip, "ip")
+            if not self._redis_ip_rate_limiter.reset(ip, "ip"):
+                self._ip_rate_limiter.reset(ip, "ip")
         if user_id:
-            self._user_limiters[user_id].reset(user_id, "user")
+            if not self._redis_user_rate_limiter.reset(str(user_id), "user"):
+                self._user_rate_limiter.reset(str(user_id), "user")
 
 
 request_controller = RequestController()

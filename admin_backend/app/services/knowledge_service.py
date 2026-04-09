@@ -158,6 +158,7 @@ class KnowledgeService:
         faq_data: List[Dict[str, str]],
         operator_id: int,
         description: Optional[str] = None,
+        replace_all: bool = False,
     ) -> Dict[str, Any]:
         if not faq_data:
             raise ValidationException("FAQ data cannot be empty")
@@ -165,7 +166,7 @@ class KnowledgeService:
         remote_result = KnowledgeService._request(
             "POST",
             "/api/admin/knowledge/faq",
-            json_body={"faqs": faq_data, "description": description},
+            json_body={"faqs": faq_data, "description": description, "replace_all": replace_all},
             timeout=60.0,
         )
 
@@ -228,6 +229,7 @@ class KnowledgeService:
         original_filename: Optional[str],
         operator_id: int,
         description: Optional[str] = None,
+        replace_all: bool = False,
     ) -> Dict[str, Any]:
         if not os.path.exists(file_path):
             raise NotFoundException(f"File not found: {file_path}")
@@ -245,7 +247,10 @@ class KnowledgeService:
                     ),
                 )
             ]
-            data = {"description": description or f"Uploaded file: {display_name}"}
+            data = {
+                "description": description or f"Uploaded file: {display_name}",
+                "replace_all": str(replace_all).lower(),
+            }
             remote_result = KnowledgeService._request(
                 "POST",
                 "/api/admin/knowledge/documents/upload",
@@ -278,6 +283,7 @@ class KnowledgeService:
         original_filenames: Optional[List[str]],
         operator_id: int,
         description: Optional[str] = None,
+        replace_all: bool = False,
     ) -> Dict[str, Any]:
         if not file_paths:
             raise ValidationException("File path list cannot be empty")
@@ -313,7 +319,7 @@ class KnowledgeService:
                 "POST",
                 "/api/admin/knowledge/documents/batch-upload",
                 files=files,
-                data={"description": description or ""},
+                data={"description": description or "", "replace_all": str(replace_all).lower()},
                 timeout=600.0,
             )
         finally:
@@ -344,6 +350,7 @@ class KnowledgeService:
         metadata: Optional[Dict[str, Any]],
         operator_id: int,
         description: Optional[str] = None,
+        replace_all: bool = False,
     ) -> Dict[str, Any]:
         if not text or not text.strip():
             raise ValidationException("Text content cannot be empty")
@@ -353,6 +360,7 @@ class KnowledgeService:
             "title": metadata.get("title") if metadata else None,
             "source": metadata.get("source") if metadata else None,
             "description": description,
+            "replace_all": replace_all,
         }
         remote_result = KnowledgeService._request(
             "POST",
@@ -433,6 +441,15 @@ class KnowledgeService:
         return True
 
     @staticmethod
+    def delete_document_by_source(source: str) -> Dict[str, Any]:
+        return KnowledgeService._request(
+            "DELETE",
+            "/api/admin/knowledge/documents/by-source",
+            params={"source": source},
+            timeout=60.0,
+        )
+
+    @staticmethod
     def rebuild_faq(db: Session, operator_id: int) -> Dict[str, Any]:
         remote_result = KnowledgeService._request(
             "POST",
@@ -477,6 +494,14 @@ class KnowledgeService:
             "version": version.version,
             "message": remote_result.get("message", "Document vector store rebuilt"),
         }
+
+    @staticmethod
+    def export_faq() -> Dict[str, Any]:
+        return KnowledgeService._request("GET", "/api/admin/knowledge/faq/export", timeout=60.0)
+
+    @staticmethod
+    def export_documents() -> Dict[str, Any]:
+        return KnowledgeService._request("GET", "/api/admin/knowledge/documents/export", timeout=60.0)
 
     @staticmethod
     def get_versions(

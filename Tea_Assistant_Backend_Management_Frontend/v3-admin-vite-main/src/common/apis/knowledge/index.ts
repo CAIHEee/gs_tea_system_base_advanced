@@ -1,7 +1,6 @@
-import type * as Knowledge from "./types"
+﻿import type * as Knowledge from "./types"
 import { request } from "@/http/axios"
 
-/** 获取知识库状态 */
 export function getKnowledgeStatusApi() {
   return request<Knowledge.KnowledgeStatusResponseData>({
     url: "knowledge/status",
@@ -9,7 +8,14 @@ export function getKnowledgeStatusApi() {
   })
 }
 
-/** 获取 FAQ 列表 */
+export function getKnowledgeBuildsApi(params?: Knowledge.VersionsParams & { type?: "faq" | "document", limit?: number }) {
+  return request<Knowledge.KnowledgeBuildListResponseData>({
+    url: "knowledge/builds",
+    method: "get",
+    params
+  })
+}
+
 export function getFaqListApi(params?: Knowledge.FaqListParams) {
   return request<Knowledge.FaqListResponseData>({
     url: "knowledge/faq",
@@ -18,43 +24,49 @@ export function getFaqListApi(params?: Knowledge.FaqListParams) {
   })
 }
 
-/** 批量导入 FAQ */
 export function importFaqApi(data: Knowledge.FaqImportParams) {
   return request<Knowledge.FaqImportResponseData>({
     url: "knowledge/faq",
     method: "post",
-    data
+    data,
+    timeout: 180000,
   })
 }
 
-/** 更新 FAQ */
 export function updateFaqApi(id: string, data: Knowledge.FaqUpdateParams) {
   return request<Knowledge.FaqImportResponseData>({
     url: `knowledge/faq/${id}`,
     method: "put",
-    data
+    data,
+    timeout: 180000,
   })
 }
 
-/** 上传 FAQ 文件 */
-export function uploadFaqFileApi(file: File, description?: string) {
+export function uploadFaqFileApi(file: File, description?: string, replaceAll = false) {
   const formData = new FormData()
   formData.append("file", file)
   if (description) {
     formData.append("description", description)
   }
+  formData.append("replace_all", String(replaceAll))
   return request<Knowledge.FaqImportResponseData>({
     url: "knowledge/faq/upload",
     method: "post",
     data: formData,
-    timeout: 120000,
+    timeout: 300000,
     headers: {
       "Content-Type": "multipart/form-data"
     }
   })
 }
 
-/** 从日志导入 FAQ */
+export function exportFaqApi() {
+  return request<Knowledge.KnowledgeExportResponseData>({
+    url: "knowledge/faq/export",
+    method: "get"
+  })
+}
+
 export function importFaqFromLogsApi(data: Knowledge.FaqFromLogsParams) {
   return request<Knowledge.FaqFromLogsResponseData>({
     url: "knowledge/faq/from-logs",
@@ -63,23 +75,31 @@ export function importFaqFromLogsApi(data: Knowledge.FaqFromLogsParams) {
   })
 }
 
-/** 删除 FAQ */
 export function deleteFaqApi(id: string) {
   return request({
     url: `knowledge/faq/${id}`,
-    method: "delete"
+    method: "delete",
+    timeout: 180000,
   })
 }
 
-/** 删除文档切片 */
 export function deleteDocumentApi(id: string) {
   return request({
     url: `knowledge/documents/${id}`,
-    method: "delete"
+    method: "delete",
+    timeout: 180000,
   })
 }
 
-/** 获取文档列表 */
+export function deleteDocumentBySourceApi(source: string) {
+  return request({
+    url: "knowledge/documents/by-source",
+    method: "delete",
+    params: { source },
+    timeout: 360000,
+  })
+}
+
 export function getDocumentListApi(params?: Knowledge.DocumentListParams) {
   return request<Knowledge.DocumentListResponseData>({
     url: "knowledge/documents",
@@ -88,13 +108,20 @@ export function getDocumentListApi(params?: Knowledge.DocumentListParams) {
   })
 }
 
-/** 上传单个文档 */
-export function uploadDocumentApi(file: File, description?: string) {
+export function exportDocumentsApi() {
+  return request<Knowledge.KnowledgeExportResponseData>({
+    url: "knowledge/documents/export",
+    method: "get"
+  })
+}
+
+export function uploadDocumentApi(file: File, description?: string, replaceAll = false) {
   const formData = new FormData()
   formData.append("file", file)
   if (description) {
     formData.append("description", description)
   }
+  formData.append("replace_all", String(replaceAll))
   return request<Knowledge.FaqImportResponseData>({
     url: "knowledge/documents/upload",
     method: "post",
@@ -106,8 +133,7 @@ export function uploadDocumentApi(file: File, description?: string) {
   })
 }
 
-/** 批量上传文档 */
-export function batchUploadDocumentsApi(files: File[], description?: string) {
+export function batchUploadDocumentsApi(files: File[], description?: string, replaceAll = false) {
   const formData = new FormData()
   files.forEach(file => {
     formData.append("files", file)
@@ -115,6 +141,7 @@ export function batchUploadDocumentsApi(files: File[], description?: string) {
   if (description) {
     formData.append("description", description)
   }
+  formData.append("replace_all", String(replaceAll))
   return request<Knowledge.FaqImportResponseData>({
     url: "knowledge/documents/batch-upload",
     method: "post",
@@ -126,7 +153,6 @@ export function batchUploadDocumentsApi(files: File[], description?: string) {
   })
 }
 
-/** 文本导入文档 */
 export function importDocumentTextApi(data: Knowledge.DocumentTextParams) {
   return request<Knowledge.FaqImportResponseData>({
     url: "knowledge/documents/text",
@@ -135,7 +161,6 @@ export function importDocumentTextApi(data: Knowledge.DocumentTextParams) {
   })
 }
 
-/** 获取版本历史 */
 export function getVersionsApi(params?: Knowledge.VersionsParams) {
   return request<Knowledge.VersionsResponseData>({
     url: "knowledge/versions",
@@ -144,7 +169,6 @@ export function getVersionsApi(params?: Knowledge.VersionsParams) {
   })
 }
 
-/** 重建向量库 */
 export function rebuildVectorDbApi(data: Knowledge.RebuildParams) {
   return request<Knowledge.RebuildResponseData>({
     url: "knowledge/rebuild",

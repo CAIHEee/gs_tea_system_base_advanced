@@ -25,6 +25,10 @@ const CONFIG = {
 };
 
 const elements = {
+    sidebar: document.getElementById('sidebar'),
+    sidebarBackdrop: document.getElementById('sidebar-backdrop'),
+    sidebarOpenBtn: document.getElementById('sidebar-open-btn'),
+    sidebarCloseBtn: document.getElementById('sidebar-close-btn'),
     sessionList: document.getElementById('session-list'),
     sessionCount: document.getElementById('session-count'),
     newSessionBtn: document.getElementById('new-session-btn'),
@@ -86,6 +90,38 @@ const state = {
     deleteConfirmResolver: null,
     renameTargetSessionId: null,
 };
+
+function isMobileViewport() {
+    return window.matchMedia('(max-width: 980px)').matches;
+}
+
+function openSidebar() {
+    if (!isMobileViewport()) {
+        return;
+    }
+    document.body.classList.add('sidebar-open');
+}
+
+function closeSidebar() {
+    document.body.classList.remove('sidebar-open');
+}
+
+function toggleSidebar() {
+    if (!isMobileViewport()) {
+        return;
+    }
+    if (document.body.classList.contains('sidebar-open')) {
+        closeSidebar();
+    } else {
+        openSidebar();
+    }
+}
+
+function closeSidebarIfMobile() {
+    if (isMobileViewport()) {
+        closeSidebar();
+    }
+}
 
 function formatTime(value) {
     if (!value) {
@@ -408,9 +444,10 @@ function createReferenceSection(sources = [], references = []) {
 
 function createCopyButtonHtml() {
     return `
-        <div class="message-actions">
-            <button class="message-copy-btn" type="button" data-copy-message>复制</button>
-        </div>
+        <button class="message-copy-btn" type="button" data-copy-message aria-label="复制消息">
+            <span class="message-copy-icon" aria-hidden="true"></span>
+            <span class="message-copy-label">复制</span>
+        </button>
     `;
 }
 
@@ -424,11 +461,11 @@ async function copyMessageText(button) {
 
     try {
         await navigator.clipboard.writeText(text);
-        const previousText = button.textContent;
-        button.textContent = '已复制';
+        const previousHtml = button.innerHTML;
+        button.innerHTML = '<span class="message-copy-label">已复制</span>';
         button.disabled = true;
         window.setTimeout(() => {
-            button.textContent = previousText;
+            button.innerHTML = previousHtml;
             button.disabled = false;
         }, 1200);
     } catch (error) {
@@ -449,7 +486,7 @@ function createMessageBubble(role, content, sources = null, references = []) {
 
     wrapper.innerHTML = `
         <div class="avatar">${avatar}</div>
-        <div class="message-content">${contentHtml}${referenceHtml}${createCopyButtonHtml()}</div>
+        <div class="message-content has-copy-action">${createCopyButtonHtml()}${contentHtml}${referenceHtml}</div>
     `;
     wrapper.querySelector('.message-content').dataset.copyText = content;
     return wrapper;
@@ -587,6 +624,7 @@ async function openSession(sessionId) {
     renderSessionList();
     updateHeader(detail.session);
     renderMessages(detail.messages);
+    closeSidebarIfMobile();
 }
 
 async function renameCurrentSession() {
@@ -737,7 +775,7 @@ function addStreamingAssistantMessage() {
     wrapper.className = 'message ai';
     wrapper.innerHTML = `
         <div class="avatar">茶</div>
-        <div class="message-content">${createCopyButtonHtml()}<span class="typing-cursor"></span></div>
+        <div class="message-content is-streaming"><span class="typing-cursor"></span></div>
     `;
     elements.chatHistory.appendChild(wrapper);
     scrollToBottom();
@@ -750,7 +788,7 @@ function updateStreamingAssistant(contentElement, text, sources, references = []
     const sourceList = sources ? sources.split(/\s*,\s*/) : [];
     const referenceHtml = createReferenceSection(sourceList, references);
     contentElement.dataset.copyText = text;
-    contentElement.innerHTML = `<div class="markdown-body">${marked.parse(text)}</div>${referenceHtml}${createCopyButtonHtml()}<span class="typing-cursor"></span>`;
+    contentElement.innerHTML = `<div class="markdown-body">${marked.parse(text)}</div>${referenceHtml}<span class="typing-cursor"></span>`;
     scrollToBottom();
 }
 
@@ -758,7 +796,9 @@ function finalizeStreamingAssistant(contentElement, text, sources, references = 
     const sourceList = sources ? sources.split(/\s*,\s*/) : [];
     const referenceHtml = createReferenceSection(sourceList, references);
     contentElement.dataset.copyText = text;
-    contentElement.innerHTML = `<div class="markdown-body">${marked.parse(text)}</div>${referenceHtml}${createCopyButtonHtml()}`;
+    contentElement.classList.remove('is-streaming');
+    contentElement.classList.add('has-copy-action');
+    contentElement.innerHTML = `${createCopyButtonHtml()}<div class="markdown-body">${marked.parse(text)}</div>${referenceHtml}`;
     scrollToBottom();
 }
 
@@ -1048,6 +1088,7 @@ async function createAndOpenSession() {
         renderSessionList();
         updateHeader(session);
         renderMessages([]);
+        closeSidebarIfMobile();
     } catch (error) {
         console.error('Create session failed', error);
         showError(`创建会话失败: ${error.message}`);
@@ -1072,6 +1113,9 @@ async function hydrateSessions() {
 }
 
 function bindEvents() {
+    elements.sidebarOpenBtn.addEventListener('click', toggleSidebar);
+    elements.sidebarCloseBtn.addEventListener('click', closeSidebar);
+    elements.sidebarBackdrop.addEventListener('click', closeSidebar);
     elements.newSessionBtn.addEventListener('click', createAndOpenSession);
     elements.renameSessionBtn.addEventListener('click', renameCurrentSession);
     elements.authBtn.addEventListener('click', handleAuthButtonClick);
@@ -1138,6 +1182,11 @@ function bindEvents() {
         }
     });
     window.addEventListener('resize', closeAllSessionMenus);
+    window.addEventListener('resize', () => {
+        if (!isMobileViewport()) {
+            closeSidebar();
+        }
+    });
     window.addEventListener('scroll', closeAllSessionMenus, true);
     elements.userInput.addEventListener('input', () => {
         updateCharCount();
@@ -1191,6 +1240,7 @@ async function initApp() {
     }
 
     elements.userInput.focus();
+    closeSidebar();
 }
 
 document.addEventListener('DOMContentLoaded', initApp);

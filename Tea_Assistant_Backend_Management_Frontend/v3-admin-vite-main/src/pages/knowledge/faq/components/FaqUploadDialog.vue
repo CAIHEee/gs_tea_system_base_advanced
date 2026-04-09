@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { uploadFaqFileApi } from "@@/apis/knowledge"
@@ -18,6 +18,7 @@ const emit = defineEmits<Emits>()
 const dialogVisible = ref(false)
 const uploading = ref(false)
 const fileList = ref<any[]>([])
+const replaceAll = ref(false)
 const MAX_FILE_SIZE = 5 * 1024 * 1024
 
 watch(
@@ -26,6 +27,7 @@ watch(
     dialogVisible.value = val
     if (!val) {
       fileList.value = []
+      replaceAll.value = false
     }
   }
 )
@@ -60,8 +62,8 @@ async function handleUpload() {
       throw new Error("未找到待上传文件")
     }
 
-    const res = await uploadFaqFileApi(file)
-    ElMessage.success(`导入成功，当前 FAQ 共 ${res.data.total_count} 条`)
+    const res = await uploadFaqFileApi(file, undefined, replaceAll.value)
+    ElMessage.success(replaceAll.value ? `FAQ 知识库已覆盖重建，当前共 ${res.data.total_count} 条` : `导入成功，当前 FAQ 共 ${res.data.total_count} 条`)
     emit("success")
     dialogVisible.value = false
   } catch (error) {
@@ -87,7 +89,7 @@ function handleClose() {
       type="info"
       :closable="false"
       title="JSON 格式说明"
-      description="支持多问一答格式：q 为问题数组，a 为统一答案。示例格式如下："
+      description="支持多问一答格式：q 为问题数组，a 为统一答案。"
     />
 
     <el-card shadow="never" class="json-example">
@@ -96,18 +98,8 @@ function handleClose() {
       </template>
       <pre class="json-code">[
   {
-    "q": [
-      "什么是绿茶？",
-      "绿茶的定义是什么？",
-      "绿茶属于什么茶？"
-    ],
-    "a": "绿茶是不发酵茶，核心工艺在于杀青，保留了茶叶的天然绿色。"
-  },
-  {
-    "q": [
-      "红茶和绿茶有什么区别？"
-    ],
-    "a": "红茶是全发酵茶，绿茶是不发酵茶，两者在制作工艺和口感上有显著差异。"
+    "q": ["什么是绿茶？", "绿茶的定义是什么？"],
+    "a": "绿茶是不发酵茶。"
   }
 ]</pre>
     </el-card>
@@ -126,6 +118,11 @@ function handleClose() {
           </template>
         </el-upload>
         <div class="upload-tip">支持 UTF-8 / UTF-8 BOM / GBK / GB18030 编码，单文件不超过 5MB。</div>
+      </el-form-item>
+
+      <el-form-item label="全量重建">
+        <el-switch v-model="replaceAll" />
+        <span class="option-tip">开启后会清空现有 FAQ 知识库，再仅保留本次 JSON 内容。</span>
       </el-form-item>
     </el-form>
 
@@ -156,9 +153,15 @@ function handleClose() {
   overflow-x: auto;
 }
 
-.upload-tip {
+.upload-tip,
+.option-tip {
   margin-top: 8px;
   font-size: 12px;
   color: #64748b;
+}
+
+.option-tip {
+  margin-top: 0;
+  margin-left: 12px;
 }
 </style>

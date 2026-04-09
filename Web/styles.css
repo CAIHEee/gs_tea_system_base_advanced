@@ -99,6 +99,22 @@ body {
     transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
 }
 
+.icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.btn-icon {
+    font-size: 15px;
+    line-height: 1;
+}
+
+.btn-label {
+    line-height: 1;
+}
+
 .primary-btn {
     padding: 12px 16px;
     border-radius: 16px;
@@ -184,6 +200,14 @@ body {
     text-align: left;
     font-weight: 700;
     box-shadow: 0 10px 25px rgba(15, 23, 42, 0.05);
+}
+
+.account-entry::before {
+    content: "◉";
+    display: inline-block;
+    margin-right: 8px;
+    color: var(--brand);
+    font-size: 11px;
 }
 
 .account-entry::after {
@@ -359,6 +383,11 @@ body {
     cursor: pointer;
 }
 
+.session-action-delete-btn.icon-btn {
+    justify-content: flex-start;
+    gap: 7px;
+}
+
 .session-action-delete-btn:hover {
     background: #fff5f5;
 }
@@ -414,6 +443,84 @@ body {
     padding: 28px 32px 18px;
     background: rgba(247, 248, 250, 0.92);
     backdrop-filter: blur(12px);
+}
+
+.icon-only-btn {
+    width: 42px;
+    height: 42px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: #fff;
+    color: var(--text);
+    cursor: pointer;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+}
+
+.icon {
+    position: relative;
+    display: inline-block;
+}
+
+.icon-menu {
+    width: 16px;
+    height: 12px;
+}
+
+.icon-menu::before,
+.icon-menu::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    border-radius: 2px;
+    background: currentColor;
+}
+
+.icon-menu::before {
+    top: 0;
+    box-shadow: 0 5px 0 currentColor, 0 10px 0 currentColor;
+}
+
+.icon-menu::after {
+    display: none;
+}
+
+.icon-close {
+    width: 14px;
+    height: 14px;
+}
+
+.icon-close::before,
+.icon-close::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: -1px;
+    width: 2px;
+    height: 16px;
+    border-radius: 2px;
+    background: currentColor;
+}
+
+.icon-close::before {
+    transform: rotate(45deg);
+}
+
+.icon-close::after {
+    transform: rotate(-45deg);
+}
+
+.sidebar-open-btn {
+    flex-shrink: 0;
+}
+
+.sidebar-close-btn {
+    margin-left: auto;
+    flex-shrink: 0;
 }
 
 .topbar h2 {
@@ -524,6 +631,10 @@ body {
     word-break: break-word;
 }
 
+.message-content.has-copy-action {
+    padding-top: 42px;
+}
+
 .message.user .message-content {
     background: var(--user-bubble);
     color: var(--user-text);
@@ -537,45 +648,94 @@ body {
     border: 1px solid rgba(216, 221, 230, 0.5);
 }
 
-.message-actions {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 10px;
-}
-
 .message-copy-btn {
-    border: 1px solid rgba(107, 114, 128, 0.18);
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid rgba(107, 114, 128, 0.16);
     border-radius: 999px;
-    padding: 4px 10px;
-    background: rgba(255, 255, 255, 0.72);
-    color: var(--muted);
+    padding: 5px 11px;
+    background: rgba(255, 255, 255, 0.82);
+    color: #506172;
     font-size: 12px;
-    line-height: 1.2;
+    line-height: 1;
+    font-weight: 700;
     cursor: pointer;
-    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+    backdrop-filter: blur(10px);
+    transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .message-copy-btn:hover:not(:disabled) {
     background: #ffffff;
     color: var(--brand);
     border-color: rgba(23, 107, 77, 0.25);
+    transform: translateY(-1px);
+    box-shadow: 0 10px 24px rgba(23, 107, 77, 0.14);
 }
 
 .message-copy-btn:disabled {
     cursor: default;
     opacity: 0.72;
+    transform: none;
 }
 
 .message.user .message-copy-btn {
-    background: rgba(255, 255, 255, 0.14);
-    color: rgba(249, 255, 252, 0.88);
-    border-color: rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.16);
+    color: rgba(249, 255, 252, 0.96);
+    border-color: rgba(255, 255, 255, 0.22);
+    box-shadow: none;
 }
 
 .message.user .message-copy-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.24);
     color: #ffffff;
     border-color: rgba(255, 255, 255, 0.3);
+    box-shadow: 0 10px 20px rgba(0, 0, 0, 0.12);
+}
+
+.message-copy-icon {
+    position: relative;
+    width: 12px;
+    height: 12px;
+    font-size: 12px;
+    line-height: 1;
+}
+
+.message-copy-icon::before,
+.message-copy-icon::after {
+    content: "";
+    position: absolute;
+    border: 1.5px solid currentColor;
+    border-radius: 3px;
+    background: transparent;
+}
+
+.message-copy-icon::before {
+    width: 8px;
+    height: 8px;
+    top: 2px;
+    left: 3px;
+    opacity: 0.96;
+}
+
+.message-copy-icon::after {
+    width: 8px;
+    height: 8px;
+    top: 0;
+    left: 0;
+    opacity: 0.68;
+}
+
+.message-copy-label {
+    letter-spacing: 0.01em;
+}
+
+.message-content.is-streaming .message-copy-btn {
+    display: none;
 }
 
 .message-sources {
@@ -798,6 +958,10 @@ body {
     color: #fff;
     font-weight: 700;
     box-shadow: var(--shadow);
+}
+
+.send-btn .btn-icon {
+    font-size: 16px;
 }
 
 .composer-footer {
@@ -1060,6 +1224,13 @@ body {
     display: none !important;
 }
 
+.sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.4);
+    z-index: 80;
+}
+
 @keyframes spin {
     to {
         transform: rotate(360deg);
@@ -1092,30 +1263,98 @@ body {
     }
 
     .sidebar {
-        border-right: none;
-        border-bottom: 1px solid var(--line);
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: min(88vw, 340px);
+        z-index: 100;
+        border-right: 1px solid var(--line);
+        transform: translateX(-104%);
+        transition: transform 0.22s ease;
+        box-shadow: 0 24px 48px rgba(15, 23, 42, 0.2);
+    }
+
+    body.sidebar-open .sidebar {
+        transform: translateX(0);
+    }
+
+    body.sidebar-open .sidebar-backdrop {
+        display: block !important;
+    }
+
+    .sidebar-open-btn,
+    .sidebar-close-btn {
+        display: inline-flex;
+    }
+
+    .workspace {
+        grid-template-rows: auto 1fr auto;
+    }
+
+    .topbar {
+        display: grid;
+        grid-template-columns: auto 1fr auto;
+        align-items: center;
+        padding-top: 16px;
+        padding-bottom: 12px;
     }
 
     .session-list {
-        max-height: 220px;
+        max-height: none;
     }
 
     .topbar,
     .chat-panel,
     .composer {
-        padding-left: 18px;
-        padding-right: 18px;
+        padding-left: 14px;
+        padding-right: 14px;
+    }
+
+    .topbar h2 {
+        font-size: 20px;
+    }
+
+    .session-meta {
+        font-size: 12px;
+    }
+
+    .welcome-card {
+        padding: 18px;
+        border-radius: 18px;
+    }
+
+    .welcome-card h3 {
+        font-size: 22px;
+    }
+
+    .composer {
+        padding-top: 12px;
+        padding-bottom: 14px;
+    }
+
+    .send-btn {
+        min-width: 84px;
     }
 }
 
 @media (max-width: 640px) {
-    .sidebar-actions {
-        grid-template-columns: 1fr;
+    .topbar {
+        grid-template-columns: auto 1fr;
+        gap: 10px;
     }
 
-    .topbar {
-        flex-direction: column;
-        align-items: flex-start;
+    .topbar .ghost-btn {
+        grid-column: 1 / -1;
+        width: 100%;
+    }
+
+    .session-meta {
+        margin-top: 2px;
+        max-width: 100%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .message {
@@ -1129,10 +1368,16 @@ body {
 
     .send-btn {
         width: 100%;
+        height: 48px;
     }
 
     .composer-footer {
         flex-direction: column;
+    }
+
+    .user-input {
+        min-height: 48px;
+        padding: 12px 14px;
     }
 }
 

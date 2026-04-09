@@ -16,6 +16,7 @@ from app.schemas.knowledge import (
     FAQFromLogsRequest,
     FAQFromLogsResponse,
     FAQImportRequest,
+    KnowledgeExportResponse,
     FAQResponse,
     FAQUpdateRequest,
     ImportResult,
@@ -76,6 +77,7 @@ def import_faq(
         faq_data=[{"question": item.question, "answer": item.answer} for item in faq_data.faqs],
         operator_id=current_user.id,
         description=faq_data.description,
+        replace_all=faq_data.replace_all,
     )
     return success_response(ImportResult(**result), "FAQ import succeeded")
 
@@ -157,6 +159,24 @@ def delete_document(document_id: str, current_user: User = Depends(require_admin
     return success_response(message="Document deleted successfully")
 
 
+@router.delete("/documents/source/{source}", response_model=ResponseModel, summary="Delete document by source")
+def delete_document_by_source(
+    source: str,
+    current_user: User = Depends(require_admin),
+):
+    result = KnowledgeService.delete_document_by_source(source)
+    return success_response(result, "Document source deleted successfully")
+
+
+@router.delete("/documents/by-source", response_model=ResponseModel, summary="Delete document by source query")
+def delete_document_by_source_query(
+    source: str = Query(..., min_length=1, description="document source"),
+    current_user: User = Depends(require_admin),
+):
+    result = KnowledgeService.delete_document_by_source(source)
+    return success_response(result, "Document source deleted successfully")
+
+
 @router.get("/documents", response_model=PaginatedResponse[DocumentResponse], summary="Get document list")
 def get_document_list(
     page: int = Query(default=1, ge=1, description="page"),
@@ -176,6 +196,7 @@ def get_document_list(
 async def upload_document(
     file: UploadFile = File(..., description="document file"),
     description: Optional[str] = Form(None, description="import description"),
+    replace_all: bool = Form(False, description="replace all existing documents"),
     current_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -195,6 +216,7 @@ async def upload_document(
             original_filename=file.filename,
             operator_id=current_user.id,
             description=description or f"Uploaded file: {file.filename}",
+            replace_all=replace_all,
         )
         return success_response(ImportResult(**result), "Document import succeeded")
     finally:
@@ -206,6 +228,7 @@ async def upload_document(
 async def batch_upload_documents(
     files: List[UploadFile] = File(..., description="document files"),
     description: Optional[str] = Form(None, description="import description"),
+    replace_all: bool = Form(False, description="replace all existing documents"),
     current_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -232,6 +255,7 @@ async def batch_upload_documents(
             original_filenames=[file.filename for file in files if os.path.splitext(file.filename)[1].lower() in allowed_extensions],
             operator_id=current_user.id,
             description=description,
+            replace_all=replace_all,
         )
         return success_response(BatchDocumentUploadResult(**result), f"Imported {result['success_count']} documents")
     finally:
@@ -258,8 +282,23 @@ def import_text_document(
         metadata=metadata if metadata else None,
         operator_id=current_user.id,
         description=request.description,
+        replace_all=request.replace_all,
     )
     return success_response(ImportResult(**result), "Text import succeeded")
+
+
+@router.get("/faq/export", response_model=ResponseModel[KnowledgeExportResponse], summary="Export FAQ data")
+def export_faq(
+    current_user: User = Depends(require_operator_or_admin),
+):
+    return success_response(KnowledgeExportResponse(**KnowledgeService.export_faq()))
+
+
+@router.get("/documents/export", response_model=ResponseModel[KnowledgeExportResponse], summary="Export document data")
+def export_documents(
+    current_user: User = Depends(require_operator_or_admin),
+):
+    return success_response(KnowledgeExportResponse(**KnowledgeService.export_documents()))
 
 
 @router.post("/faq/from-logs", response_model=ResponseModel[FAQFromLogsResponse], summary="Import FAQ from logs")

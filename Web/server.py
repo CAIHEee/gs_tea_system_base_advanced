@@ -4,8 +4,10 @@
 """
 
 import os
+import logging
 from pathlib import Path
 from typing import Optional
+from datetime import datetime
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -27,6 +29,13 @@ app = FastAPI(
     version="1.0.0"
 )
 
+logger = logging.getLogger("tea-web")
+if not logger.handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+
 # CORS 配置（允许所有来源，生产环境应限制）
 app.add_middleware(
     CORSMiddleware,
@@ -44,6 +53,20 @@ http_client = httpx.AsyncClient(timeout=60.0)
 async def shutdown_event():
     """关闭时清理HTTP客户端"""
     await http_client.aclose()
+
+
+@app.on_event("startup")
+async def startup_event():
+    """记录 Web 服务启动时间"""
+    logger.info(
+        "Service startup timestamp startup_at=%s pid=%s host=%s port=%s rag_api=%s admin_api=%s",
+        datetime.now().isoformat(),
+        os.getpid(),
+        "0.0.0.0",
+        WEB_PORT,
+        RAG_API_URL,
+        ADMIN_API_URL,
+    )
 
 
 @app.get("/health")

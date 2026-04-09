@@ -10,10 +10,15 @@ function logout() {
 }
 
 function shouldLogoutOnUnauthorized(url?: string) {
-  if (!url) return true
+  if (!url) return false
   const normalizedUrl = url.replace(/^\//, "")
-  const bypassUrls = ["auth/login", "auth/refresh", "web-auth/login", "web-auth/register"]
-  return !bypassUrls.some(path => normalizedUrl.includes(path))
+  const authBypassUrls = ["auth/login", "auth/refresh", "web-auth/login", "web-auth/register"]
+  if (authBypassUrls.some(path => normalizedUrl.includes(path))) return false
+
+  // Only force logout when the backend is explicitly rejecting the current
+  // authenticated session, not when an unrelated business API fails with 401.
+  const forcedLogoutUrls = ["auth/me", "auth/logout"]
+  return forcedLogoutUrls.some(path => normalizedUrl.includes(path))
 }
 
 function createInstance() {

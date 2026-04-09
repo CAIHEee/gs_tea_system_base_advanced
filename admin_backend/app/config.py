@@ -1,6 +1,30 @@
 import os
+from pathlib import Path
 
 from pydantic_settings import BaseSettings
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+ENV_FILE = BASE_DIR / ".env"
+
+
+def _load_local_env(env_file: Path) -> None:
+    if not env_file.exists():
+        return
+
+    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+_load_local_env(ENV_FILE)
 
 
 def _parse_csv(value: str | None) -> list[str]:
@@ -61,6 +85,18 @@ class Settings(BaseSettings):
     RAG_SERVICE_URL: str = os.getenv("RAG_SERVICE_URL", "http://localhost:8000")
     ADMIN_BACKEND_URL: str = os.getenv("ADMIN_BACKEND_URL", "http://localhost:8001")
     RAG_INTERNAL_API_TOKEN: str = os.getenv("RAG_INTERNAL_API_TOKEN") or os.getenv("INTERNAL_API_TOKEN", "tea-rag-internal-token")
+    REDIS_ENABLED: bool = os.getenv("REDIS_ENABLED", "false").lower() == "true"
+    REDIS_URL: str = os.getenv("REDIS_URL", "")
+    REDIS_HOST: str = os.getenv("REDIS_HOST", "127.0.0.1")
+    REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
+    REDIS_PASSWORD: str = os.getenv("REDIS_PASSWORD", "")
+    REDIS_DB: int = int(os.getenv("REDIS_DB", "0"))
+    REDIS_MAX_CONNECTIONS: int = int(os.getenv("REDIS_MAX_CONNECTIONS", "50"))
+    REDIS_SOCKET_CONNECT_TIMEOUT: float = float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT", "3"))
+    REDIS_SOCKET_TIMEOUT: float = float(os.getenv("REDIS_SOCKET_TIMEOUT", "3"))
+    REDIS_KEY_PREFIX: str = os.getenv("REDIS_KEY_PREFIX", "tea_bot")
+    REDIS_TTL_SESSION: int = int(os.getenv("REDIS_TTL_SESSION", "86400"))
+    REDIS_TTL_RATE_LIMIT: int = int(os.getenv("REDIS_TTL_RATE_LIMIT", "60"))
     CORS_ALLOW_ORIGINS: str = os.getenv(
         "CORS_ALLOW_ORIGINS",
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000",
@@ -131,7 +167,7 @@ class Settings(BaseSettings):
             raise RuntimeError(f"Invalid production configuration: {'; '.join(errors)}")
 
     class Config:
-        env_file = ".env"
+        env_file = str(ENV_FILE)
         case_sensitive = True
 
 

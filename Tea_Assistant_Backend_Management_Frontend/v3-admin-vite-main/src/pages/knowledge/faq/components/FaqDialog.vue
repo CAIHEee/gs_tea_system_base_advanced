@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { importFaqApi, updateFaqApi } from "@@/apis/knowledge"
@@ -31,7 +31,8 @@ const formRef = ref()
 const form = reactive({
   questionsText: "",
   answer: "",
-  source: ""
+  source: "",
+  replace_all: false
 })
 
 const rules = {
@@ -47,6 +48,7 @@ watch(
       form.questionsText = props.rowData.question
       form.answer = props.rowData.answer
       form.source = props.rowData.source || ""
+      form.replace_all = false
       formRef.value?.clearValidate()
     } else if (val) {
       resetForm()
@@ -62,6 +64,7 @@ function resetForm() {
   form.questionsText = ""
   form.answer = ""
   form.source = ""
+  form.replace_all = false
   formRef.value?.clearValidate()
 }
 
@@ -104,9 +107,10 @@ async function handleSubmit() {
             question,
             answer: form.answer
           })),
-          description: form.source || undefined
+          description: form.source || undefined,
+          replace_all: form.replace_all
         })
-        ElMessage.success(`导入成功，已写入 ${questions.length} 条问答`)
+        ElMessage.success(form.replace_all ? "FAQ 知识库已覆盖重建" : `导入成功，已写入 ${questions.length} 条问答`)
       }
 
       emit("success")
@@ -135,7 +139,7 @@ function handleClose() {
       type="info"
       :closable="false"
       :title="type === 'edit' ? '修改说明' : '录入说明'"
-      :description="type === 'edit' ? '编辑时会直接更新当前 FAQ 内容，不会再额外新增重复记录。' : '支持多问一答：在问题列表中每行输入一个问题，导入时共用同一个答案。'"
+      :description="type === 'edit' ? '编辑时会直接更新当前 FAQ 内容，不会额外新增重复记录。' : '支持多问一答：在问题列表中每行输入一个问题，导入时共用同一个答案。'"
     />
 
     <el-form
@@ -160,7 +164,7 @@ function handleClose() {
           v-model="form.answer"
           type="textarea"
           :rows="5"
-          placeholder="请输入这组问题对应的统一答案，例如：&#10;绿茶是不发酵茶，核心工艺在于杀青，保留了茶叶的天然绿色。"
+          placeholder="请输入这组问题对应的统一答案"
         />
       </el-form-item>
 
@@ -169,6 +173,11 @@ function handleClose() {
           v-model="form.source"
           placeholder="可选，例如：运营整理 / 人工录入 / 培训资料"
         />
+      </el-form-item>
+
+      <el-form-item v-if="type !== 'edit'" label="全量重建">
+        <el-switch v-model="form.replace_all" />
+        <span class="option-tip">开启后会清空现有 FAQ 知识库，再仅保留本次导入内容。</span>
       </el-form-item>
     </el-form>
 
@@ -180,3 +189,11 @@ function handleClose() {
     </template>
   </el-dialog>
 </template>
+
+<style scoped lang="scss">
+.option-tip {
+  margin-left: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+</style>

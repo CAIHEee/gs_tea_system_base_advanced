@@ -1,4 +1,4 @@
-from datetime import datetime
+﻿from datetime import datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
@@ -21,13 +21,14 @@ class FAQItem(BaseModel):
 class FAQImportRequest(BaseModel):
     faqs: List[FAQItem] = Field(..., min_length=1, description="FAQ 列表")
     description: Optional[str] = Field(None, max_length=500, description="导入描述")
+    replace_all: bool = Field(False, description="是否覆盖重建")
 
 
 class FAQUpdateRequest(BaseModel):
-    question: str = Field(..., min_length=1, max_length=500, description="闂")
-    answer: str = Field(..., min_length=1, max_length=2000, description="绛旀")
-    source: Optional[str] = Field(None, max_length=100, description="鏉ユ簮")
-    description: Optional[str] = Field(None, max_length=500, description="鏇存柊鎻忚堪")
+    question: str = Field(..., min_length=1, max_length=500, description="问题")
+    answer: str = Field(..., min_length=1, max_length=2000, description="答案")
+    source: Optional[str] = Field(None, max_length=100, description="来源")
+    description: Optional[str] = Field(None, max_length=500, description="描述")
 
 
 class FAQResponse(BaseModel):
@@ -76,6 +77,7 @@ class TextDocumentImportRequest(BaseModel):
     title: Optional[str] = Field(None, max_length=200, description="标题")
     source: Optional[str] = Field(None, max_length=200, description="来源标识")
     description: Optional[str] = Field(None, max_length=500, description="导入描述")
+    replace_all: bool = Field(False, description="是否覆盖重建")
 
 
 class FAQFromLogsRequest(BaseModel):
@@ -103,3 +105,20 @@ class RebuildResponse(BaseModel):
     version_id: int
     version: str
     message: str
+
+
+class KnowledgeExportItem(BaseModel):
+    id: str
+    source: Optional[str] = None
+    created_at: Optional[str] = None
+    question: Optional[str] = None
+    answer: Optional[str] = None
+    content: Optional[str] = None
+    metadata: Optional[dict] = None
+
+
+class KnowledgeExportResponse(BaseModel):
+    type: str
+    exported_at: str
+    total_count: int
+    items: List[KnowledgeExportItem]

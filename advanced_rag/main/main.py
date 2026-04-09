@@ -13,7 +13,9 @@ import time
 import uuid
 import threading
 import functools
+import weakref
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures.thread import _worker, _threads_queues
 from datetime import datetime
 from typing import List, Optional
 
@@ -58,6 +60,7 @@ from main.utils import (
 from main.logging_config import get_logger, StructuredLogger
 from main.monitoring import monitoring_service, AlertLevel
 from main.rate_limiter import request_controller, RateLimitConfig, TimeoutConfig
+from main.redis_client import redis_runtime
 
 
 class MockDialogueService:
@@ -141,7 +144,35 @@ WORKERS = int(os.getenv("WORKERS", 1))
 BLOCKING_IO_MAX_WORKERS = int(os.getenv("BLOCKING_IO_MAX_WORKERS", "16"))
 LIMIT_CONCURRENCY = int(os.getenv("LIMIT_CONCURRENCY", "100"))
 TIMEOUT_KEEP_ALIVE = int(os.getenv("TIMEOUT_KEEP_ALIVE", "5"))
-blocking_io_executor = ThreadPoolExecutor(
+class DaemonThreadPoolExecutor(ThreadPoolExecutor):
+    """ThreadPoolExecutor with daemon worker threads to avoid shutdown hangs."""
+
+    def _adjust_thread_count(self):
+        if self._broken:
+            return
+
+        # Based on ThreadPoolExecutor._adjust_thread_count
+        if self._idle_semaphore.acquire(timeout=0):
+            return
+
+        def _weakref_cb(_, q=self._work_queue):
+            q.put(None)
+
+        num_threads = len(self._threads)
+        if num_threads < self._max_workers:
+            thread_name = "%s_%d" % (self._thread_name_prefix or self, num_threads)
+            t = threading.Thread(
+                name=thread_name,
+                target=_worker,
+                args=(weakref.ref(self, _weakref_cb), self._work_queue, self._initializer, self._initargs),
+            )
+            t.daemon = True
+            t.start()
+            self._threads.add(t)
+            _threads_queues[t] = self._work_queue
+
+
+blocking_io_executor = DaemonThreadPoolExecutor(
     max_workers=max(4, BLOCKING_IO_MAX_WORKERS),
     thread_name_prefix="rag-blocking-io",
 )
@@ -236,6 +267,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 },
                 headers={
                     "X-RateLimit-Remaining": str(info.get("ip_remaining", 0)),
+                    "X-RateLimit-Backend": str(info.get("backend", "unknown")),
                     "Retry-After": str(info.get("retry_after", 1))
                 }
             )
@@ -245,7 +277,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # 添加限流信息到响应头
         if info.get("ip_remaining") is not None:
             response.headers["X-RateLimit-Remaining"] = str(info["ip_remaining"])
-        
+        response.headers["X-RateLimit-Backend"] = str(info.get("backend", "unknown"))
+
         return response
     
     def _get_client_ip(self, request: Request) -> str:
@@ -290,16 +323,40 @@ async def run_blocking_io(func, *args, **kwargs):
     bound_call = functools.partial(func, *args, **kwargs)
     return await loop.run_in_executor(blocking_io_executor, bound_call)
 
+
+def schedule_background_task(coro, *, name: str) -> None:
+    """Schedule a background task and surface failures in logs."""
+    task = asyncio.create_task(coro, name=name)
+
+    def _handle_completion(completed_task: asyncio.Task) -> None:
+        try:
+            completed_task.result()
+        except Exception as exc:
+            logger.error("后台任务执行失败: %s", exc, exc_info=True)
+
+    task.add_done_callback(_handle_completion)
+
 @app.on_event("startup")
 async def startup_event():
     """应用启动时执行"""
     global dialogue_service
     
     logger.info(f"启动 {APP_TITLE}")
+    logger.info(
+        f"服务启动时间 startup_at={datetime.now().isoformat()} "
+        f"pid={os.getpid()} host={HOST} port={PORT} workers={WORKERS}"
+    )
     
     # 启动监控服务
     monitoring_service.start(system_monitor_interval=10, alert_check_interval=30)
     logger.info("监控服务已启动")
+
+    redis_health = redis_runtime.ping()
+    logger.info(
+        f"Redis dependency status={redis_health['status']} "
+        f"latency_ms={redis_health['latency_ms']} "
+        f"error={redis_health['error']}"
+    )
     
     if DIALOGUE_SERVICE_AVAILABLE:
         try:
@@ -333,7 +390,8 @@ async def shutdown_event():
     logger.info("服务正在关闭...")
     conversation_cache.stop()
     AdminBackendClient.stop_retry_worker()
-    monitoring_service.system_monitor.stop()
+    monitoring_service.stop()
+    redis_runtime.close()
     blocking_io_executor.shutdown(wait=False, cancel_futures=True)
     logger.info("服务已安全关闭")
 
@@ -439,7 +497,10 @@ async def health_check():
 async def detailed_health_check():
     """详细健康检查端点"""
     import psutil
-    
+
+    redis_health = redis_runtime.ping()
+    admin_backend_sync = AdminBackendClient.get_runtime_status()
+
     health_status = {
         "status": "ok",
         "timestamp": datetime.now().isoformat(),
@@ -452,6 +513,16 @@ async def detailed_health_check():
             "conversation_cache": {
                 "status": "ok",
                 "active_sessions": conversation_cache.get_active_sessions_count()
+            },
+            "redis": {
+                "status": redis_health["status"],
+                "enabled": redis_health["enabled"],
+                "latency_ms": redis_health["latency_ms"],
+                "error": redis_health["error"],
+            },
+            "admin_backend_sync": {
+                "status": "ok",
+                **admin_backend_sync,
             }
         },
         "system": {
@@ -462,7 +533,7 @@ async def detailed_health_check():
     }
     
     all_ok = all(
-        comp.get("status") in ["ok", "degraded"] 
+        comp.get("status") in ["ok", "degraded", "disabled"]
         for comp in health_status["components"].values()
     )
     health_status["status"] = "ok" if all_ok else "unhealthy"
@@ -477,12 +548,15 @@ def resolve_session_id(request: AIChatRequest) -> str:
 
 def load_session_history(session_id: str) -> List[dict]:
     """Load recent persisted history from admin backend."""
-    history = AdminBackendClient.get_session_history(session_id=session_id, limit=6)
-    if history:
-        return history
+    cached_remote_history = AdminBackendClient.get_cached_history(session_id=session_id, limit=6)
+    if cached_remote_history:
+        return cached_remote_history
 
     cached_history = conversation_cache.get_history(session_id)
-    return cached_history[-6:] if cached_history else []
+    if cached_history:
+        return cached_history[-6:]
+
+    return AdminBackendClient.get_session_history(session_id=session_id, limit=6)
 
 
 async def load_session_history_async(session_id: str) -> List[dict]:
@@ -585,7 +659,10 @@ async def persist_chat_artifacts_async(
 @app.get("/metrics", tags=["监控"])
 async def get_metrics():
     """获取监控指标"""
-    return monitoring_service.get_metrics_summary()
+    metrics = monitoring_service.get_metrics_summary()
+    metrics["redis"] = redis_runtime.ping()
+    metrics["admin_backend_sync"] = AdminBackendClient.get_runtime_status()
+    return metrics
 
 
 @app.get("/alerts", tags=["监控"])
@@ -643,18 +720,21 @@ async def ai_chat_sync(request: AIChatRequest):
         # 打印策略信息（用于调试）
         print(f"[策略] {format_strategy_name(strategy)}: {request.message[:50]}...")
         
-        await persist_chat_artifacts_async(
-            user_query=request.message,
-            ai_response=answer,
-            sources=sources,
-            strategy=strategy,
-            session_id=session_id,
-            request_id=request_id,
-            sender=sender,
-            response_time_ms=response_time_ms,
-            user_id=request.user_id,
-            session_title=request.session_title,
-            stream=False,
+        schedule_background_task(
+            persist_chat_artifacts_async(
+                user_query=request.message,
+                ai_response=answer,
+                sources=sources,
+                strategy=strategy,
+                session_id=session_id,
+                request_id=request_id,
+                sender=sender,
+                response_time_ms=response_time_ms,
+                user_id=request.user_id,
+                session_title=request.session_title,
+                stream=False,
+            ),
+            name=f"persist-chat-{request_id}",
         )
         
         return AIChatResponse(
@@ -717,18 +797,21 @@ async def ai_chat_stream(request: AIChatRequest):
 
             await finalize_dialogue_async(session_id, request.message, answer)
             
-            await persist_chat_artifacts_async(
-                user_query=request.message,
-                ai_response=answer,
-                sources=sources,
-                strategy=strategy,
-                session_id=session_id,
-                request_id=request_id,
-                sender=sender,
-                response_time_ms=response_time_ms,
-                user_id=request.user_id,
-                session_title=request.session_title,
-                stream=True,
+            schedule_background_task(
+                persist_chat_artifacts_async(
+                    user_query=request.message,
+                    ai_response=answer,
+                    sources=sources,
+                    strategy=strategy,
+                    session_id=session_id,
+                    request_id=request_id,
+                    sender=sender,
+                    response_time_ms=response_time_ms,
+                    user_id=request.user_id,
+                    session_title=request.session_title,
+                    stream=True,
+                ),
+                name=f"persist-chat-stream-{request_id}",
             )
             
         except Exception as e:

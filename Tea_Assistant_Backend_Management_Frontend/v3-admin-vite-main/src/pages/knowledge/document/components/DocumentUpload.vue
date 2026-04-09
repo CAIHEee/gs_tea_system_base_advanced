@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { uploadDocumentApi } from "@@/apis/knowledge"
@@ -18,6 +18,7 @@ const emit = defineEmits<Emits>()
 const dialogVisible = ref(false)
 const uploading = ref(false)
 const fileList = ref<any[]>([])
+const replaceAll = ref(false)
 
 watch(
   () => props.visible,
@@ -25,6 +26,7 @@ watch(
     dialogVisible.value = val
     if (!val) {
       fileList.value = []
+      replaceAll.value = false
     }
   }
 )
@@ -46,8 +48,8 @@ async function handleUpload() {
       throw new Error("未找到待上传文件")
     }
 
-    const res = await uploadDocumentApi(file)
-    ElMessage.success(`上传成功，知识库当前共有 ${res.data.total_count} 条文档记录`)
+    const res = await uploadDocumentApi(file, undefined, replaceAll.value)
+    ElMessage.success(replaceAll.value ? `全量重建成功，当前共有 ${res.data.total_count} 条文档记录` : `上传成功，当前共有 ${res.data.total_count} 条文档记录`)
     emit("success")
     dialogVisible.value = false
   } catch (error) {
@@ -69,7 +71,7 @@ function handleClose() {
     width="600px"
     @close="handleClose"
   >
-    <el-form label-width="90px">
+    <el-form label-width="96px">
       <el-form-item label="选择文件">
         <el-upload
           v-model:file-list="fileList"
@@ -82,10 +84,15 @@ function handleClose() {
           </template>
           <template #tip>
             <div class="el-upload__tip">
-              支持 `pdf`、`docx`、`txt`、`md`，上传过程较长时页面会保持等待，不会再因为 5 秒超时误报失败。
+              支持 `pdf`、`docx`、`txt`、`md`，上传过程较长时页面会保持等待。
             </div>
           </template>
         </el-upload>
+      </el-form-item>
+
+      <el-form-item label="全量重建">
+        <el-switch v-model="replaceAll" />
+        <span class="option-tip">开启后会清空现有文档库，再只保留本次上传文档。</span>
       </el-form-item>
     </el-form>
 
@@ -97,3 +104,11 @@ function handleClose() {
     </template>
   </el-dialog>
 </template>
+
+<style scoped lang="scss">
+.option-tip {
+  margin-left: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+</style>
