@@ -273,8 +273,8 @@ def _normalize_loaded_documents(documents: List[Document], default_source: str) 
     created_at = _now_iso()
     for document in documents:
         metadata = dict(document.metadata or {})
-        metadata.setdefault("source", default_source)
-        metadata.setdefault("original_filename", default_source)
+        metadata["source"] = default_source
+        metadata["original_filename"] = default_source
         metadata.setdefault("created_at", created_at)
         normalized.append(Document(page_content=document.page_content, metadata=metadata))
     return normalized

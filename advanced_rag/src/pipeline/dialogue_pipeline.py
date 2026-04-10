@@ -55,13 +55,12 @@ class DialoguePipeline:
 
         generator = LLMManager.get_generator()
         formatted_history = "\n".join(
-            f"{item['role']}：{item['content']}" for item in history[-2 * MAX_HISTORY_ROUNDS :]
+            f"{item['role']}: {item['content']}" for item in history[-2 * MAX_HISTORY_ROUNDS :]
         )
         rephrase_prompt = PromptTemplate.from_template(
             """请根据对话历史，将用户的最新问题改写为独立完整的问题。
-
 要求：
-1. 如果问题里包含代词，请结合上下文替换为明确对象。
+1. 如果问题中包含代词，请结合上下文替换为明确对象。
 2. 保持简洁，不要补充无关信息。
 3. 如果原问题已经完整，直接返回原问题。
 4. 只返回改写后的问题。
@@ -69,7 +68,8 @@ class DialoguePipeline:
 对话历史：
 {history}
 
-最新问题：{query}
+最新问题：
+{query}
 
 改写结果："""
         )
@@ -106,17 +106,59 @@ class DialoguePipeline:
         sources: List[str] = []
         references: List[dict] = []
         for doc in documents:
-            source = doc.metadata.get("source", "未知来源")
+            metadata = doc.metadata or {}
+            source = metadata.get("original_filename") or metadata.get("source", "unknown")
             if source not in sources:
                 sources.append(source)
             references.append(
                 {
                     "source": source,
                     "snippet": doc.page_content[:400],
-                    "created_at": doc.metadata.get("created_at", ""),
+                    "created_at": metadata.get("created_at", ""),
                 }
             )
         return sources[:3], references[:5]
+
+    @staticmethod
+    def _normalize_faq_text(text: Optional[str]) -> str:
+        if not text:
+            return ""
+        text = str(text).strip().lower().replace("\u3000", " ")
+        return re.sub(r"\s+", "", text)
+
+    def _find_exact_faq_answer(self, query: str) -> Optional[str]:
+        normalized_query = self._normalize_faq_text(query)
+        if not normalized_query:
+            return None
+
+        faq_db = VectorDatabaseManager.get_faq_db()
+
+        def scan_records() -> Optional[str]:
+            for record in faq_db.snapshot_records():
+                document = record.get("document")
+                if document is None:
+                    continue
+                metadata = document.metadata or {}
+                candidate_question = metadata.get("question") or document.page_content
+                if self._normalize_faq_text(candidate_question) == normalized_query:
+                    return metadata.get("answer") or document.page_content
+            return None
+
+        answer = scan_records()
+        if answer:
+            logger.info("Dialogue exact FAQ hit on original query")
+            return answer
+
+        try:
+            faq_db.refresh()
+        except Exception as exc:
+            logger.warning("FAQ DB refresh before exact scan failed: %s", exc)
+            return None
+
+        answer = scan_records()
+        if answer:
+            logger.info("Dialogue exact FAQ hit after FAQ DB refresh")
+        return answer
 
     def prepare_response(
         self,
@@ -128,6 +170,28 @@ class DialoguePipeline:
             return {"mode": "static", "answer": "请输入有效的问题", "success": False, "strategy": "none"}
 
         logger.info("Dialogue pipeline start query=%s", query[:100])
+
+        exact_faq_answer = self._find_exact_faq_answer(query)
+        if exact_faq_answer:
+            return {
+                "mode": "static",
+                "answer": exact_faq_answer,
+                "success": True,
+                "strategy": "faq_exact",
+                "sources": ["FAQ"],
+                "references": [
+                    {
+                        "source": "FAQ",
+                        "snippet": exact_faq_answer[:400],
+                        "created_at": "",
+                    }
+                ],
+                "documents_count": 1,
+                "original_query": query,
+                "rewritten_query": query,
+                "history": [],
+            }
+
         intent = self.intent_recognizer.classify_intent(query)
         if intent == "chitchat":
             return {
@@ -149,11 +213,17 @@ class DialoguePipeline:
         history = self._get_history(conversation_id) if conversation_id else []
         rewritten_query = self._rephrase_query(query, history) if history else query
         retrieval_result = self.retriever.retrieve(rewritten_query)
+        logger.info(
+            "Dialogue retrieve done strategy=%s docs=%s has_faq_answer=%s",
+            retrieval_result.strategy,
+            len(retrieval_result.documents),
+            bool(retrieval_result.faq_answer),
+        )
 
         if retrieval_result.strategy == "chitchat":
             return {
                 "mode": "static",
-                "answer": retrieval_result.chitchat_response or "你好！有什么可以帮你的？",
+                "answer": retrieval_result.chitchat_response or "你好，有什么可以帮你的？",
                 "success": True,
                 "strategy": "chitchat",
                 "sources": [],
@@ -170,7 +240,7 @@ class DialoguePipeline:
                 "answer": retrieval_result.faq_answer,
                 "success": True,
                 "strategy": "faq_exact",
-                "sources": ["FAQ库"],
+                "sources": ["FAQ"],
                 "references": [
                     {
                         "source": "FAQ",
@@ -188,7 +258,7 @@ class DialoguePipeline:
         if not retrieval_result.documents:
             return {
                 "mode": "static",
-                "answer": "抱歉，我没有找到相关信息。请尝试换一种说法再问一次。",
+                "answer": "抱歉，我没有找到相关信息。请换一种说法再试一次。",
                 "success": True,
                 "strategy": retrieval_result.strategy,
                 "sources": [],
@@ -219,6 +289,7 @@ class DialoguePipeline:
 
     def stream_answer(self, prepared: Dict[str, Any]) -> Iterator[str]:
         if prepared.get("mode") != "llm":
+            logger.info("Stream answer bypass LLM mode=%s", prepared.get("mode"))
             answer = prepared.get("answer", "")
             if answer:
                 yield answer

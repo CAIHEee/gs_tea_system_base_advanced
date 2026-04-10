@@ -1,4 +1,5 @@
 from datetime import datetime
+import time
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -12,19 +13,32 @@ from app.services.chat_session_service import ChatSessionService
 
 class ChatLogService:
     MAX_WRITE_RETRIES = 3
+    RETRY_BACKOFF_SECONDS = 0.05
 
     @staticmethod
     def create_from_rag(db: Session, payload: InternalChatLogCreate) -> ChatLog:
+        existing_log = ChatLogService._find_existing_log(db, payload)
+        if existing_log is not None:
+            return existing_log
+
         for attempt in range(ChatLogService.MAX_WRITE_RETRIES):
             try:
+                existing_log = ChatLogService._find_existing_log(db, payload)
+                if existing_log is not None:
+                    return existing_log
+
                 log = ChatLogService._create_from_rag_once(db, payload)
                 db.commit()
                 db.refresh(log)
                 return log
             except IntegrityError:
                 db.rollback()
+                existing_log = ChatLogService._find_existing_log(db, payload)
+                if existing_log is not None:
+                    return existing_log
                 if attempt == ChatLogService.MAX_WRITE_RETRIES - 1:
                     raise
+                time.sleep(ChatLogService.RETRY_BACKOFF_SECONDS * (attempt + 1))
 
         raise RuntimeError("Failed to persist chat log after retries")
 
@@ -32,6 +46,9 @@ class ChatLogService:
     def _create_from_rag_once(db: Session, payload: InternalChatLogCreate) -> ChatLog:
         now = datetime.now()
         session = ChatLogService._get_or_create_session_for_update(db, payload, now)
+        existing_log = ChatLogService._find_existing_log(db, payload)
+        if existing_log is not None:
+            return existing_log
         next_index = ChatSessionService.get_next_message_index(db, payload.session_id)
         message_increment = 2 if payload.ai_response else 1
 
@@ -53,6 +70,21 @@ class ChatLogService:
         db.add(log)
         db.flush()
         return log
+
+    @staticmethod
+    def _find_existing_log(db: Session, payload: InternalChatLogCreate) -> ChatLog | None:
+        if not payload.request_id:
+            return None
+
+        return (
+            db.query(ChatLog)
+            .filter(
+                ChatLog.session_id == payload.session_id,
+                ChatLog.request_id == payload.request_id,
+            )
+            .order_by(ChatLog.id.desc())
+            .first()
+        )
 
     @staticmethod
     def _get_or_create_session_for_update(
@@ -83,8 +115,20 @@ class ChatLogService:
             is_deleted=0,
         )
         db.add(session)
-        db.flush()
-        return session
+        try:
+            db.flush()
+            return session
+        except IntegrityError:
+            db.rollback()
+            session = (
+                db.query(UserSession)
+                .filter(UserSession.session_id == payload.session_id)
+                .with_for_update()
+                .first()
+            )
+            if session is not None:
+                return session
+            raise
 
     @staticmethod
     def _apply_session_updates(

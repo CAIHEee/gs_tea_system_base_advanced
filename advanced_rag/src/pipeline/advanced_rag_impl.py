@@ -111,7 +111,12 @@ class AdvancedRAGPipeline:
                 "strategy": retrieval_result.strategy,
                 "context": context if return_sources else None,
                 "documents": retrieval_result.documents if return_sources else None,
-                "sources": [doc.metadata.get("source", "未知") for doc in retrieval_result.documents] if return_sources else None
+                "sources": [
+                    (doc.metadata or {}).get("original_filename") or (doc.metadata or {}).get("source", "未知")
+                    for doc in retrieval_result.documents
+                ]
+                if return_sources
+                else None
             }
             
             logger.info(f"查询完成，策略: {retrieval_result.strategy}")

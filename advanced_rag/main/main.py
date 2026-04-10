@@ -106,6 +106,18 @@ class MockDialogueService:
         return {"active_conversations": 0}
 
 
+def normalize_reference_items(references):
+    normalized = []
+    for item in references or []:
+        if not isinstance(item, dict):
+            continue
+        normalized_item = dict(item)
+        source = normalized_item.get("source")
+        normalized_item["source"] = clean_source_name(source) if isinstance(source, str) and source.strip() else "未知来源"
+        normalized.append(normalized_item)
+    return normalized
+
+
 try:
     from src.pipeline.dialogue_pipeline import DialoguePipeline, get_dialogue_service
     print("成功导入 DialoguePipeline")
@@ -714,7 +726,7 @@ async def ai_chat_sync(request: AIChatRequest):
         
         answer = result.get("answer", "")
         sources = [clean_source_name(s) for s in result.get("sources", [])]
-        references = result.get("references", [])
+        references = normalize_reference_items(result.get("references", []))
         strategy = result.get("strategy", "unknown")
         
         # 打印策略信息（用于调试）
@@ -779,7 +791,7 @@ async def ai_chat_stream(request: AIChatRequest):
 
             strategy = prepared.get("strategy", "unknown")
             sources = [clean_source_name(s) for s in prepared.get("sources", [])]
-            references = prepared.get("references", [])
+            references = normalize_reference_items(prepared.get("references", []))
             print(f"[策略] {format_strategy_name(strategy)} (流式): {request.message[:50]}...")
 
             answer_chunks: List[str] = []

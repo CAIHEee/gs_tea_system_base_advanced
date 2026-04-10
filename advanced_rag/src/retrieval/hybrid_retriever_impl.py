@@ -9,6 +9,7 @@
 
 import logging
 import os
+import re
 import sys
 from typing import List, Optional, Dict, Any, Tuple
 from dataclasses import dataclass
@@ -83,6 +84,61 @@ class HybridRetriever:
             logger.info("初始化混合检索器（向量 + BM25 + 重排序）")
         else:
             logger.info("初始化混合检索器（仅向量 + 重排序）")
+
+    def _refresh_databases(self) -> None:
+        """确保使用最新的向量库实例。"""
+        self.faq_db = VectorDatabaseManager.get_faq_db()
+        self.doc_db = VectorDatabaseManager.get_doc_db()
+
+    @staticmethod
+    def _score_to_similarity(score: float) -> float:
+        """将向量库返回的距离/分数统一转换为相似度(0-1)。"""
+        if score is None:
+            return 0.0
+        try:
+            score_value = float(score)
+        except (TypeError, ValueError):
+            return 0.0
+
+        if score_value < 0:
+            return 0.0
+        if score_value <= 1.0:
+            return 1.0 - score_value
+        return 1.0 / (1.0 + score_value)
+
+    @staticmethod
+    def _normalize_faq_text(text: Optional[str]) -> str:
+        """Normalize FAQ text before exact-match comparison."""
+        if not text:
+            return ""
+
+        normalized = str(text).strip().lower().replace("\u3000", " ")
+        return re.sub(r"\s+", "", normalized)
+
+    def _find_exact_faq_match(self, query: str) -> Optional[Document]:
+        """Prefer exact question match before semantic FAQ retrieval."""
+        normalized_query = self._normalize_faq_text(query)
+        if not normalized_query:
+            return None
+
+        try:
+            records = self.faq_db.snapshot_records()
+        except Exception as exc:
+            logger.warning("FAQ exact text scan failed: %s", exc)
+            return None
+
+        for record in records:
+            document = record.get("document")
+            if document is None:
+                continue
+
+            metadata = document.metadata or {}
+            candidate_question = metadata.get("question") or document.page_content
+            if self._normalize_faq_text(candidate_question) == normalized_query:
+                logger.info("FAQ exact text match hit")
+                return document
+
+        return None
     
     def retrieve_faq(
         self,
@@ -98,10 +154,15 @@ class HybridRetriever:
         Returns:
             Optional[Tuple]: (Document, 相似度分数, 策略)
         """
+        self._refresh_databases()
         if self.faq_db.is_empty():
             logger.debug("FAQ数据库为空，跳过FAQ检索")
             return None
         
+        exact_match = self._find_exact_faq_match(query)
+        if exact_match is not None:
+            return (exact_match, 1.0, "faq_exact")
+
         try:
             results = self.faq_db.search_faq(query, top_k=top_k)
             
@@ -109,16 +170,22 @@ class HybridRetriever:
                 return None
             
             best_doc, best_score = results[0]
-            similarity = 1.0 - best_score
+            similarity = self._score_to_similarity(best_score)
             
+            logger.info(
+                "FAQ匹配检查: similarity=%.3f exact>=%.2f fuzzy>=%.2f",
+                similarity,
+                FAQ_EXACT_MATCH_THRESHOLD,
+                FAQ_FUZZY_MATCH_THRESHOLD,
+            )
             if similarity >= FAQ_EXACT_MATCH_THRESHOLD:
-                logger.info(f"FAQ精确匹配: 相似度={similarity:.3f}")
+                logger.info("FAQ精确匹配命中")
                 return (best_doc, similarity, "faq_exact")
             elif similarity >= FAQ_FUZZY_MATCH_THRESHOLD:
-                logger.info(f"FAQ模糊匹配: 相似度={similarity:.3f}")
+                logger.info("FAQ模糊匹配命中")
                 return (best_doc, similarity, "faq_fuzzy")
             else:
-                logger.debug(f"FAQ相似度过低: {similarity:.3f}")
+                logger.debug("FAQ相似度过低: %.3f", similarity)
                 return None
                 
         except Exception as e:
@@ -141,6 +208,7 @@ class HybridRetriever:
         """
         # 检查数据库是否为空
         try:
+            self._refresh_databases()
             doc_count = self.doc_db.get_count()
             logger.debug(f"文档数据库文档数：{doc_count}")
             if doc_count == 0:
@@ -153,7 +221,7 @@ class HybridRetriever:
         try:
             results = self.doc_db.search_with_score(query, top_k=top_k)
             logger.debug(f"向量检索返回 {len(results)} 个文档")
-            return [(doc, 1.0 - score) for doc, score in results]
+            return [(doc, self._score_to_similarity(score)) for doc, score in results]
         except Exception as e:
             logger.error(f"向量检索失败：{e}")
             return []
@@ -306,6 +374,7 @@ class HybridRetriever:
             logger.warning("查询文本为空")
             return RetrievalResult([], [], "none")
         
+        self._refresh_databases()
         intent = self.intent_recognizer.classify_intent(query)
         
         if intent == "chitchat":
@@ -321,11 +390,13 @@ class HybridRetriever:
         faq_result = None
         if use_faq:
             faq_result = self.retrieve_faq(query)
+            if faq_result:
+                logger.info("FAQ检索结果: strategy=%s score=%.3f", faq_result[2], faq_result[1])
         
         if faq_result and faq_result[2] == "faq_exact":
             doc, score, strategy = faq_result
             answer = doc.metadata.get("answer", "")
-            
+
             return RetrievalResult(
                 documents=[doc],
                 scores=[score],
